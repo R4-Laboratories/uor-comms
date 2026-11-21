@@ -6,7 +6,7 @@ A messenger with the features of Matrix and no server. Every decision about a ro
 
 ## Decisions taken
 
-These were open in the map. Decisions 1 to 4 and 10 to 22 are the owner's instructions or rulings; 5 to 8 are assumptions made to start Phase 2 and can be reversed.
+These were open in the map. Decisions 1 to 4 and 10 to 23 are the owner's instructions or rulings; 5 to 8 are assumptions made to start Phase 2 and can be reversed.
 
 | # | Decision | Status |
 |---|---|---|
@@ -32,6 +32,7 @@ These were open in the map. Decisions 1 to 4 and 10 to 22 are the owner's instru
 | 20 | Inside a room, a joined member passes on the device keys it knows of the room's other members, so group members need not all exchange links; you trust whoever let you in to vouch for who else is there | ruled 2026-11-20 |
 | 21 | Room settings are events (action 10), decided by `Comms.Settings`: the power to change settings, a power per action, who may join, and a name, description and picture by content address; defaults are Matrix's (sending, inviting 0; kicking, banning, redacting and changing settings 50) and a room is invited-only until opened; a direct room changes only its name, description and picture | ruled 2026-11-20 |
 | 22 | Read receipts are signed transport messages per room, kept on each device and synced on connect: never room events, never in the order or the proofs. Each person has one read marker per room, which only moves forward; a setting keeps one's own receipts on one's devices | ruled 2026-11-21 |
+| 23 | A person holding a group room's link who is not a member may see its name, picture and number of joined members before joining, and nothing else: no messages, no member list. If the room is open, they may ask to hold its events in order to join | ruled 2026-11-21 |
 
 ## Phases
 

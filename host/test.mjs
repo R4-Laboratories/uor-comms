@@ -713,3 +713,20 @@ test("a receipt for an event not held yet waits for it", async () => {
   for (const m of sent) await ada.engine.receive(m);
   assert.deepEqual(ada.engine.readers(room, late), [hex(ben.identity)]);
 });
+
+test("a room's preview is its name, picture, number of joined members and whether it is open, from the store", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createRoom();
+  await ada.engine.invite(room, ben.identity);
+  assert.deepEqual(await ada.engine.preview(room), { name: null, picture: null, members: 1, open: false });
+  await ben.engine.join(room);
+  await ada.engine.changeSetting(room, "name", text("the club"));
+  await ada.engine.changeSetting(room, "picture", text("a picture"));
+  await ada.engine.changeSetting(room, "open", true);
+  const seen = await ada.engine.preview(room);
+  assert.equal(new TextDecoder().decode(seen.name), "the club");
+  assert.deepEqual([hex(seen.picture), seen.members, seen.open], [hex(hash(text("a picture"))), 2, true]);
+  assert.equal(await ada.engine.preview(hash(text("no room"))), null);
+});

@@ -430,6 +430,18 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
      * (anyone with the room's address may join) and `power` (the power each action needs, and `settings`,
      * the power to change settings). A setting never changed holds the kernel's default.
      */
+    /**
+     * What a non-member holding the room's link may see (decision 23): the name's bytes, the picture's
+     * address, the number of joined members and whether the room is open. From this device's store only.
+     */
+    async preview(roomId) {
+      const room = rooms.get(hex(roomId));
+      if (!room) return null;
+      const settings = await api.state(roomId);
+      const name = settings.name && !onlyRedacted(settings.name) ? await store.get(settings.name) : null;
+      const members = [...room.state.values()].filter((m) => m.status === 2).length;
+      return { name, picture: settings.picture, members, open: settings.open };
+    },
     async state(roomId) {
       const room = rooms.get(hex(roomId));
       if (!room) throw new Refused("unknown room");
