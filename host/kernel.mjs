@@ -62,6 +62,9 @@ export function kernel(dispatch) {
       ask(0x03, [[leftRank, 8], leftAddress, [rightRank, 8], rightAddress]),
     /** What message content is: `message`, `edit`, `reaction`, `newer` (a newer version or kind, `Comms.Content::newer`) or `refused`. */
     content: (contentBytes) => ask(0x0d, [contentBytes]),
+    /** Whether a member joined at `joinedAt` and gone at `leftAt` holds an epoch's key (`Comms.Epoch::holdsKey`, operation 4). */
+    holdsKey: async (joinedAt, leftAt, epoch, historyShared) =>
+      (await ask(0x04, [[joinedAt, 8], [leftAt, 8], [epoch, 8], flag(historyShared)])) === "holds",
     /**
      * Why the permission rule refuses an action, by name (`Comms.Reason::refusalOf`): `banned`, `closed`,
      * `not joined`, `needs power`, `not allowed` or `unknown action`; `permitted` when it does not.

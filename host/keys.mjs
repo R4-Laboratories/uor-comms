@@ -1,0 +1,120 @@
+// The keyring: which X-Wing key is whose device, this sender's secret per room and epoch, and the wraps
+// that carry secrets to devices (docs/DESIGN.md decisions 28 and 29; host/seal.mjs seals).
+//
+// Who receives a key is the engine's question: `recipients(room, epoch)` names the identities the kernel
+// says hold that epoch (`Comms.Epoch::holdsKey`). Each of their devices whose X-Wing record this device
+// holds gets a wrap. A record that arrives later is caught up: every secret of this sender for an epoch
+// its person holds is wrapped to it then, so a message sent before a device was known still opens there.
+//
+// Every record and wrap is signed by the device it speaks for, checked with the engine's signer and
+// verdict, so any peer may pass them on and none is trusted for them.
+import { hex } from "./event.mjs";
+import { deviceKem, kemRecordBytes, open as openSealed, seal as sealWith, sealedBy, senderKey, unwrap, wrap, wrapBytes } from "./seal.mjs";
+
+const wrapKey = (w) => hex(w.id) + hex(w.to);
+
+/**
+ * `seed` is this device's 32-byte X-Wing seed, kept sealed to the person's Prism id by the page.
+ * `saved`, if given, is what `save` last received: the wraps this device keeps, so its own secrets and
+ * those wrapped to it open again after a reload.
+ */
+export function keyring({ hash, signer, verdict, identity, device, seed, recipients, saved = [], save = () => {}, random }) {
+  const kem = deviceKem(seed);
+  const records = new Map(); // device hex -> { identity, device, publicKey, signature }
+  const keys = new Map(); // key id hex -> key
+  const own = new Map(); // room hex / epoch -> key
+  const wraps = new Map(); // id hex + to hex -> signed wrap
+  const listeners = new Set();
+  let ownRecord = null;
+  records.set(hex(device), { identity, device, publicKey: kem.publicKey, signature: null });
+
+  const persist = () => save([...wraps.values()].filter((w) => hex(w.to) === hex(device)));
+
+  async function signedWrap(key, record) {
+    const w = await wrap(key, record);
+    return { ...w, signature: await signer.sign(wrapBytes(w)) };
+  }
+
+  /** Wraps one key to every device of the people who hold its epoch, where not wrapped yet. */
+  async function spread(key) {
+    const fresh = [];
+    const holders = new Set(await recipients(key.room, key.epoch));
+    for (const record of records.values()) {
+      if (!holders.has(hex(record.identity)) || wraps.has(hex(key.id) + hex(record.device))) continue;
+      const w = await signedWrap(key, record);
+      wraps.set(wrapKey(w), w);
+      fresh.push(w);
+    }
+    if (fresh.some((w) => hex(w.to) === hex(device))) persist();
+    for (const listener of listeners) for (const w of fresh) listener(w);
+    return fresh;
+  }
+
+  async function take(w) {
+    const key = await unwrap(hash, w, kem.seed);
+    if (!key) return false;
+    keys.set(hex(key.id), key);
+    if (hex(key.sender) === hex(identity) && hex(key.device) === hex(device)) own.set(`${hex(key.room)}/${key.epoch}`, key);
+    return true;
+  }
+
+  const ready = (async () => { for (const w of saved) if (await take(w)) wraps.set(wrapKey(w), w); })();
+
+  return {
+    ready,
+    publicKey: kem.publicKey,
+    /** This device's X-Wing record, signed by its device: for peers. */
+    async record() {
+      ownRecord ??= { identity, device, publicKey: kem.publicKey, signature: await signer.sign(kemRecordBytes(identity, device, kem.publicKey)) };
+      records.get(hex(device)).signature = ownRecord.signature;
+      return ownRecord;
+    },
+    /** A record from a peer: kept if its device signed it and may sign; then every secret its person holds is wrapped to it. */
+    async learn(record) {
+      const { identity: who, device: by, publicKey, signature } = record ?? {};
+      if (!(publicKey instanceof Uint8Array) || records.get(hex(by))?.signature) return Boolean(records.get(hex(by)));
+      if (!(await signer.verify(kemRecordBytes(who, by, publicKey), signature, who, by)) || !(await verdict(who, by))) return false;
+      records.set(hex(by), { identity: who, device: by, publicKey, signature });
+      for (const key of own.values()) await spread(key);
+      return true;
+    },
+    /** The records known for a person, to introduce them to a peer. */
+    recordsOf: (identityHex) => [...records.values()].filter((r) => r.signature && hex(r.identity) === identityHex),
+    /** Seals content as this sender in a room's epoch, making and spreading the secret on first use. */
+    async seal(room, epoch, plain) {
+      await ready;
+      const slot = `${hex(room)}/${epoch}`;
+      if (!own.has(slot)) {
+        const key = senderKey(hash, { room, epoch, sender: identity, device, ...(random ? { random } : {}) });
+        own.set(slot, key);
+        keys.set(hex(key.id), key);
+      }
+      const key = own.get(slot);
+      await spread(key); // also reaches anyone who came to hold the epoch since
+      return sealWith(key, plain, ...(random ? [random] : []));
+    },
+    /** A wrap from a peer: kept to pass on if its key's device signed it; opened if it is to this device. */
+    async receive(w) {
+      if (wraps.has(wrapKey(w))) return false;
+      if (!(await signer.verify(wrapBytes(w), w.signature, w.sender, w.device)) || !(await verdict(w.sender, w.device))) return false;
+      wraps.set(wrapKey(w), w);
+      if (hex(w.to) === hex(device) && (await take(w))) persist();
+      for (const listener of listeners) listener(w);
+      return true;
+    },
+    /** Opens sealed content whose key was made by `sender`: the plain bytes, or null (no key yet, or another's). */
+    async open(bytes, sender) {
+      await ready;
+      const id = sealedBy(bytes);
+      const key = id && keys.get(hex(id));
+      if (!key || hex(key.sender) !== hex(sender)) return null;
+      return openSealed(key, bytes);
+    },
+    /** Whether bytes are sealed, and if so whether this device holds their key. */
+    holds: (bytes) => { const id = sealedBy(bytes); return id ? keys.has(hex(id)) : null; },
+    /** Every wrap kept for a room, to offer a peer that may see it. */
+    wrapsOf: (room) => [...wraps.values()].filter((w) => hex(w.room) === hex(room)),
+    /** Hears each wrap made here or received. */
+    onWrap(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+}

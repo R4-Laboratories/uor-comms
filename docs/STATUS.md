@@ -121,7 +121,7 @@ The expected answers were computed by a script that restates the rules in JavaSc
 - BLAKE3 is collision resistant and the host computes it correctly. The kernel is told two addresses to compare; it does not hash.
 - Signatures cannot be forged and the host checks them correctly.
 - Prism ID's verdict on a device is correct. The kernel takes it as a flag and restates none of stitch's model. The host asks it through `host/prism.mjs` (frame sessions checked with the frame's `verifySession`), tested in `host/prism.test.mjs` with real Prism ids and in `host/transport.test.mjs` between browsers; that a removal is heard depends on the relay.
-- Encryption hides content from anyone without the epoch key.
+- Encryption hides content from anyone without the epoch key. X-Wing and AES-256-GCM are taken as secure; the vendored X-Wing (`host/vendor/noble`, @noble/post-quantum 0.7.1, self-audited, not independently) is checked against its lock and a known answer from the published package. Who gets a key is the kernel's `Comms.Epoch::holdsKey`; the epoch numbering, the wrapping and the sealing are host code in `host/keys.mjs` and `host/seal.mjs`, tested in `host/seal.test.mjs`, `host/keys.test.mjs`, `host/test.mjs` and `host/transport.test.mjs`, not proved.
 - The network eventually delivers every event to every member.
 
 ## Not done

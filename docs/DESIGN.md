@@ -37,6 +37,9 @@ These were open in the map. Decisions 1 to 4 and 10 to 23 are the owner's instru
 | 25 | An event from a device the id's merged log shows removed is refused once this peer hears the removal; events it kept earlier stay. Peers may disagree until each hears it (the relay holds a removal for 30 minutes) | ruled 2026-11-22 |
 | 26 | Identities made before Prism ID are not carried over: their chats are cleared with a notice and the person starts again under their Prism id. Invites then carry the Prism id, not a device key and token (decision 19 ends) | ruled 2026-11-22 |
 | 27 | Encryption uses `@noble/post-quantum` 0.7.1 (MIT, self-audited at 0.6.1, not independently), its `ml_kem768_x25519` as X-Wing, vendored with a BLAKE3 lock. Each epoch secret is wrapped to every member device with X-Wing and AES-256-GCM | ruled 2026-11-22 |
+| 28 | Room keys are per sender and epoch: each sender makes its own secret for an epoch on its first message there and wraps it to every device of every member the kernel says holds that epoch (`Comms.Epoch::holdsKey`, operation 4). Content is sealed with AES-256-GCM under a key derived from that secret before it is addressed, so the address names the ciphertext | ruled 2026-11-22 |
+| 29 | Wrapped keys are signed transport messages, like read receipts: sealed to one device, kept by members and passed on when peers meet, never room events, never in the order or the proofs | ruled 2026-11-22 |
+| 30 | A room's name, description and picture stay readable, so a link preview (decision 23) works; messages, edits, reactions and media are sealed | ruled 2026-11-22 |
 
 ## Phases
 

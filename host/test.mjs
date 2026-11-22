@@ -10,6 +10,7 @@ import { decodeContent, encodeContent, KIND } from "./content.mjs";
 import { open } from "./engine.mjs";
 import { ACTION, decode, encode, hex } from "./event.mjs";
 import { kernel as kernelOver } from "./kernel.mjs";
+import { keyring } from "./keys.mjs";
 import { memoryStore } from "./store.mjs";
 
 const holo = process.env.HOLO;
@@ -23,7 +24,7 @@ const message = (value) => encodeContent({ text: value, sent: 1_800_000_000_000 
 // Devices known to the test, by address: the stand-in for Prism ID's device log.
 const devices = new Map();
 
-async function peer(name, wire) {
+async function peer(name, wire, { sealed = false } = {}) {
   const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
   const identity = hash(text(`identity ${name}`));
   const device = hash(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
@@ -46,6 +47,14 @@ async function peer(name, wire) {
       receipt: async (r) => { for (const other of wire.peers) if (other !== engine) await other.receiveReceipt(r); },
     },
   };
+  // Sealed: a keyring over the engine's holders; its wraps reach every other peer at once.
+  if (sealed) {
+    options.keys = (holders) => {
+      const ring = keyring({ hash, signer: options.signer, verdict: options.verdict, identity, device, seed: hash(text("seed " + name)), recipients: holders });
+      ring.onWrap((w) => { for (const other of wire.peers) if (other !== engine) other.keys?.receive(w); });
+      return ring;
+    };
+  }
   const engine = open(options);
   wire.peers.push(engine);
   wire.stores.push(store);
@@ -768,4 +777,40 @@ test("soft-fail: a banned member's message written as the ban was is hidden on e
   await ben.engine.send(room, message("after the unban"));
   for (const side of [ada, ben]) assert.deepEqual(await texts(side), ["seen before the ban", "after the unban"]);
   assert.deepEqual(await ada.engine.unread(room), { count: 2, mentions: 0, missing: 0 });
+});
+
+test("sealed: members read each other's messages; a removed member reads none after, a joiner none before, and unsealed content is refused", async () => {
+  const wire = direct();
+  const [ada, ben, cy] = [await peer("ada", wire, { sealed: true }), await peer("ben", wire, { sealed: true }), await peer("cy", wire, { sealed: true })];
+  const dee = await peer("dee", wire); // no keyring: what it sends is not sealed
+  const meet = async () => { for (const a of [ada, ben, cy]) for (const b of [ada, ben, cy]) if (a !== b) await b.engine.keys.learn(await a.engine.keys.record()); };
+  await meet();
+  const room = await ada.engine.createRoom();
+  for (const p of [ben, dee]) { await ada.engine.invite(room, p.identity); await p.engine.join(room); }
+  const say = (side, t) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, text: t }));
+  const texts = async (side) => (await side.engine.messages(room)).messages.map((m) => m.text);
+  const fetchAll = async (side) => {
+    for (const e of side.engine.timeline(room, { limit: 1000 }).events) if (e.action === ACTION.send) await side.engine.content(e.content);
+  };
+  await say(ada, "first");
+  await say(dee, "in the clear");
+  for (const side of [ada, ben]) { await fetchAll(side); assert.deepEqual(await texts(side), ["first"]); }
+  // What the stores hold is sealed: the words are in no store.
+  for (const store of wire.stores) for (const e of ada.engine.timeline(room, { limit: 1000 }).events) {
+    const bytes = e.action === ACTION.send ? await store.get(e.content) : null;
+    if (bytes && hex(e.sender) === hex(ada.identity)) assert.equal(new TextDecoder().decode(bytes).includes("first"), false);
+  }
+  assert.deepEqual(ada.engine.encryption(room), { sealed: true, epoch: ada.engine.encryption(room).epoch });
+  // Ben is kicked and Cy joins: Ada's next message is for the new epoch's holders.
+  await ada.engine.kick(room, ben.identity);
+  await ada.engine.invite(room, cy.identity);
+  await cy.engine.join(room);
+  await say(ada, "second");
+  for (const side of [ada, ben, cy]) await fetchAll(side);
+  assert.deepEqual(await texts(ada), ["first", "second"]);
+  assert.deepEqual(await texts(cy), ["second"]);
+  const cyView = await cy.engine.messages(room);
+  assert.equal(cyView.locked, 1); // "first" is held, sealed, and its key never reached Cy
+  assert.deepEqual(await texts(ben), ["first"]);
+  assert.ok((await ben.engine.messages(room)).locked >= 1);
 });

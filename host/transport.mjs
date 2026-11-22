@@ -290,12 +290,27 @@ export function webrtcTransport({
       peer.identity = hex(identity);
       setStatus();
       // What arrived before this side had checked the proof is handled now, in order.
+      if (engine.keys) sendKem(peer, await engine.keys.record());
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
     // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "kem" || message.t === "wrap") {
+      await peer.judging;
+      const record = message.t === "kem" ? kemFromWire(message) : null;
+      peer.judging = record ? engine.keys?.learn(record) : engine.keys?.receive(wrapFromWire(message));
+      // A record learned goes on to every peer that shares a room with its person, as introductions do.
+      if (record && (await peer.judging)) {
+        const who = hex(record.identity);
+        for (const other of peers.values()) {
+          if (other !== peer && engine.rooms().some((r) => mayShare(other, r) && engine.members(r).some((m) => m.member === who))) sendKem(other, record);
+        }
+      }
+      await peer.judging;
+      return;
+    }
     if (message.t === "session") {
       peer.judging = signer.learnSession?.(message.text);
       await peer.judging;
@@ -397,6 +412,27 @@ export function webrtcTransport({
     });
   }
 
+  // X-Wing records and wraps (host/keys.mjs): each signed by the device it speaks for, so any peer passes them on.
+  const kemToWire = (r) => ({ t: "kem", identity: b64(r.identity), device: b64(r.device), publicKey: b64(r.publicKey), signature: b64(r.signature) });
+  const kemFromWire = (m) => ({ identity: unb64(m.identity), device: unb64(m.device), publicKey: unb64(m.publicKey), signature: unb64(m.signature) });
+  const WRAP_BYTES = ["room", "id", "sender", "device", "to", "cipherText", "sealed", "signature"];
+  const wrapToWire = (w) => ({ t: "wrap", epoch: w.epoch, ...Object.fromEntries(WRAP_BYTES.map((k) => [k, b64(w[k])])) });
+  const wrapFromWire = (m) => ({ epoch: Number(m.epoch), ...Object.fromEntries(WRAP_BYTES.map((k) => [k, unb64(m[k])])) });
+  const sendKem = (peer, r) => {
+    const key = "kem " + hex(r.device);
+    if (!r.signature || peer.sessions.has(key)) return;
+    peer.sessions.add(key);
+    sendSession(peer, r.signature);
+    send(peer, kemToWire(r));
+  };
+  const sendWrap = (peer, w) => {
+    const key = "wrap " + hex(w.id) + hex(w.to);
+    if (peer.sessions.has(key) || !mayShare(peer, w.room)) return;
+    peer.sessions.add(key);
+    sendSession(peer, w.signature);
+    send(peer, wrapToWire(w));
+  };
+
   const toWire = (r) => ({ t: "read", room: b64(r.room), identity: b64(r.identity), device: b64(r.device), address: b64(r.address), signature: b64(r.signature) });
   const fromWire = (m) => ({ room: unb64(m.room), identity: unb64(m.identity), device: unb64(m.device), address: unb64(m.address), signature: unb64(m.signature) });
 
@@ -413,6 +449,8 @@ export function webrtcTransport({
       for (const k of signer.keysOf?.(m.member) ?? []) keys.push({ identity: m.member, key: k });
     }
     if (keys.length) send(peer, { t: "introduce", room: b64(room), keys });
+    // Their X-Wing records too, so the peer can wrap its keys to every device of the room.
+    for (const m of engine.members(room)) for (const r of engine.keys?.recordsOf(m.member) ?? []) sendKem(peer, r);
   }
 
   /** Once per room a peer may see: introductions, then the addresses held, so the peer can ask for what it lacks. */
@@ -423,6 +461,7 @@ export function webrtcTransport({
     send(peer, { t: "have", room: b64(room), addresses: engine.eventsOf(room).map((e) => hex(e.address)) });
     // Markers are not stored by peers that did not see them: each meeting offers every one held.
     for (const receipt of engine.receipts?.(room) ?? []) (sendSession(peer, receipt.signature), send(peer, toWire(receipt)));
+    for (const w of engine.keys?.wrapsOf(room) ?? []) sendWrap(peer, w);
   }
 
   function refreshTopics() {
@@ -457,6 +496,8 @@ export function webrtcTransport({
     /** Called by `open`: from here on the transport knows the engine it serves. */
     bind(api) {
       engine = api;
+      // A wrap made here or received goes on to every connected peer that may see its room.
+      engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); });
       engine.subscribe(({ room, address }) => {
         if (stopped || !room || !address) return;
         const event = engine.eventOf(room, address);

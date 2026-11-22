@@ -21,6 +21,7 @@ import { ACTION, decode, encode, hex, unhex } from "/host/event.mjs";
 import { deviceBook, newDeviceKey } from "/host/trust.mjs";
 import { blake3 } from "/try/vendor/prism-code/src/blake3.mjs";
 import { prismSigner } from "/host/prism.mjs";
+import { keyring } from "/host/keys.mjs";
 import { verifySession } from "/frame/panels.mjs";
 import * as Prism from "/identity/prism-id.mjs";
 const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).split("+").join("-").split("/").join("_").split("=").join("");
@@ -39,7 +40,7 @@ async function frameFor(id) {
 }
 const hash = (b) => blake3(b);
 const text = (t) => new TextEncoder().encode(t);
-window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false } = {}) => {
+window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false, sealed = false } = {}) => {
   // With prism, the signer is Prism ID's (host/prism.mjs) and the identity a new Prism id; others are listed by window.list.
   const frame = prism ? await frameFor(await Prism.createPrism()) : null;
   const signed = frame ? await prismSigner({ frame, verifySession, hash }).ready() : null;
@@ -125,8 +126,12 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     verdict,
     hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward,
   });
+  // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
+  // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
+  if (sealed) engine.keys = keyring({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device, seed: crypto.getRandomValues(new Uint8Array(32)),
+    recipients: async () => members.slice() });
   transport.bind(engine);
-  window.peer = { engine, transport, store, events, contents, marks, settings, room, hash, text, hex, book };
+  window.peer = { engine, transport, store, events, contents, marks, settings, room, hash, text, hex, unhex, book };
   window.markRead = async (address) => {
     const receipt = { room, identity, device, address: Uint8Array.from(address), signature: new Uint8Array(64) };
     await engine.receiveReceipt(receipt);
@@ -433,6 +438,8 @@ test("a non-member holding the link sees the name, picture and member count, and
   await zed.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
   await Promise.all([lea, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
   await zed.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), lea.info.identity, { timeout: 30_000 });
+  // Each side checks the other's proof in its own time: Lea answers a preview only once she has checked Zed's.
+  await lea.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), zed.info.identity, { timeout: 30_000 });
   const room = await lea.tab.evaluate(async () => {
     const { engine, transport, store, text, hex, contents, settings } = window.peer;
     settings.picture = await store.put(text("a picture"));
@@ -539,6 +546,44 @@ test("with Prism ID, an event relayed by a member verifies at a peer that never 
   const sent = await cy.tab.evaluate(() => window.peer.hex(window.peer.events.at(-1).address));
   await ana.tab.waitForFunction((a) => window.peer.events.some((e) => window.peer.hex(e.address) === a), sent, { timeout: 10_000 });
   assert.equal(await ana.tab.evaluate(() => window.peer.transport.peers().length), 1);
+  for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("sealed with Prism ID: a key wrapped to a member is relayed to it by a member, and opens what it never met the sender for", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate((n) => window.setup(n, [], true, false, { prism: true, sealed: true }), name) };
+  };
+  const [ana, bo, cy] = [await open("ana"), await open("bo"), await open("cy")];
+  for (const side of [ana, bo, cy]) for (const other of [ana, bo, cy]) await side.tab.evaluate((h) => window.list(h), other.info.identity);
+  await ana.tab.evaluate((h) => window.refuseId(h), cy.info.identity);
+  await cy.tab.evaluate((h) => window.refuseId(h), ana.info.identity);
+  await Promise.all([ana, bo, cy].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  for (const side of [ana, cy]) await side.tab.waitForFunction((b) => window.peer.transport.peers().includes(b), bo.info.identity, { timeout: 30_000 });
+  // Cy learns Ana's X-Wing record only through Bo, then seals.
+  await cy.tab.waitForFunction((a) => window.peer.engine.keys.recordsOf(a).length === 1, ana.info.identity, { timeout: 15_000 });
+  const sealed = await cy.tab.evaluate(async () => Array.from(await window.peer.engine.keys.seal(window.peer.room, 1, window.peer.text("only for members"))));
+  assert.equal(new TextDecoder().decode(Uint8Array.from(sealed)).includes("only for members"), false);
+  // Polled with evaluate: waitForFunction would take an async predicate's promise as true at once.
+  const opens = () => ana.tab.evaluate(async ([s, c]) => {
+    const opened = await window.peer.engine.keys.open(Uint8Array.from(s), window.peer.unhex(c));
+    return opened ? new TextDecoder().decode(opened) : null;
+  }, [sealed, cy.info.identity]);
+  let opened = null;
+  for (const until = Date.now() + 15_000; !opened && Date.now() < until;) {
+    opened = await opens();
+    if (!opened) await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(opened, "only for members");
   for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });

@@ -1,0 +1,52 @@
+{
+  "source": "registry.npmjs.org",
+  "rewrite": "bare @noble/* imports made relative; sourceMappingURL comments removed; nothing else changed",
+  "packages": {
+    "@noble/post-quantum": {
+      "version": "0.7.1",
+      "integrity": "sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q=="
+    },
+    "@noble/curves": {
+      "version": "2.4.0",
+      "integrity": "sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew=="
+    },
+    "@noble/hashes": {
+      "version": "2.4.0",
+      "integrity": "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="
+    }
+  },
+  "entry": "post-quantum/hybrid.js",
+  "files": {
+    "curves/abstract/curve.js": "f856dfa5799490d3c6f74db65a336ecd956a030eea0ce62cbaa2ad65eccc2bf5",
+    "curves/abstract/der.js": "4113081e824fa7851aefc73a1c245bfd475e425e60882f453ed56dbfe870b8fc",
+    "curves/abstract/edwards.js": "4e7582aaab1b311417efc75e5c7f7ce3c0fb03dd13d1c070698d2e6d5878970c",
+    "curves/abstract/fft.js": "766962af28be2dc28748bb1fff7c561c5c26b1c79e3388975ece17e1a0deafab",
+    "curves/abstract/frost.js": "f05566f35bd10d395e5f1cc8e38599fa8900efd9729aa5b44e7e5a8b6104e1a0",
+    "curves/abstract/hash-to-curve.js": "efe757c6ad3162075614a1dbf201bc85be7ee999b719f649557906f91e4845b9",
+    "curves/abstract/modular.js": "a36c0e5898fc701bd7a63f86083f9f5bdbcc7153d955e8a580091577a9d6f1cb",
+    "curves/abstract/montgomery.js": "9b60c29df8721e713ae3b7081f1970c913afd7c1252edba4b6209e85246af353",
+    "curves/abstract/oprf.js": "9804264291ac21380331462e7925b8f76a1a75ad5eb9c9365e4f1958842d7ada",
+    "curves/abstract/weierstrass.js": "4ab24fa88aa24dd874017f7c5ac9152622b19ac8268bf96b6ef9987460a56d97",
+    "curves/ed25519.js": "01e3229f79c07b9b69000259a69acaadc4cb035ebfcdee1a3b9c68911c1ed990",
+    "curves/misc.js": "6998913ffa9253ad2d8a9d9441874687606117319ebe06f93fabd2f0cc3439f5",
+    "curves/nist.js": "1716ca14e50ef126e4a2a43493c16c66b9d60d4a8a08af4825db824cdf72cb12",
+    "curves/utils.js": "2c62aa1aebb311717eb391bd769ef448eb6526481eaea9515e5f066065272f0a",
+    "hashes/_blake.js": "b3c007eb409be24936a8f4f3c2b022c83fac79ee98eab3ca61d17a706304c48e",
+    "hashes/_md.js": "d4df5048f91c6b96db421e59a2196e3eac61d0b9f5757f3512fd2c88ee841629",
+    "hashes/_u64.js": "3e740fd442ca5fa0840914f0150e4a0c120578df457f035e3908c0981dd157d6",
+    "hashes/blake1.js": "ec7279855cb3b288e280b2b5e64289dc21de474a5198584c37c0f4db2b382342",
+    "hashes/blake2.js": "cb17dc30e3e0e097c6568e7f0dccfd82222fb4a6e13d8e31432ea0d2ec64ad8e",
+    "hashes/hkdf.js": "5a103063f0288e2e2200f0a64968cba7522a7b73a30de3cefa5a8ea90da1592a",
+    "hashes/hmac.js": "c147f02c1727996570022d00094a33ed4ac4c4bbb4c1b8530b7cf7364ed6517c",
+    "hashes/legacy.js": "ae2e2db72c2e185027e1df862cacb2a07f3cce206dfaa872c06577e0528930b5",
+    "hashes/sha2.js": "df95795ef6bfeccb7d5b2e5297122cc2cabacad4eb95b47ef6640ffcf599ac05",
+    "hashes/sha3.js": "343234ba6520ac449618679b91057194b0b795e4e13f9b6d2d05707c70270af2",
+    "hashes/utils.js": "66733479749d69d628f1d8d2443b410c0ba88eb1aa4588ca88a684a19250b147",
+    "post-quantum/_crystals.js": "ae65cdaf30ea7b43ba2c7d036647ee8aa6d15cb0d9bcd08dd1aa6f00c1e3f195",
+    "post-quantum/hybrid.js": "d47203a3a0b8e8d756fd2cae48c01f287bcc7be2a2bc8debe0a171dfff1fad4f",
+    "post-quantum/ml-dsa.js": "a3e20930087271552acc87a0be1931051be11f0ccc3cbbf437e8414397330aef",
+    "post-quantum/ml-kem.js": "351b566c135abcfa82ebba985408f15f0ec38ed6c5b89e7281895dd33a469edc",
+    "post-quantum/utils.js": "eb04c7159ce8926d548ac1f46cd6f555cd7925ea374846344aff1361b7bd8523"
+  },
+  "note": "@noble/ciphers 2.4.0 is a dependency of @noble/post-quantum that the X-Wing path does not import; it is not vendored"
+}
