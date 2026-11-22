@@ -438,6 +438,8 @@ test("a non-member holding the link sees the name, picture and member count, and
   await zed.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
   await Promise.all([lea, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
   await zed.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), lea.info.identity, { timeout: 30_000 });
+  // Each side checks the other's proof in its own time: Lea answers a preview only once she has checked Zed's.
+  await lea.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), zed.info.identity, { timeout: 30_000 });
   const room = await lea.tab.evaluate(async () => {
     const { engine, transport, store, text, hex, contents, settings } = window.peer;
     settings.picture = await store.put(text("a picture"));
