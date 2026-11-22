@@ -32,6 +32,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
   let held = holds;
   const contents = new Set();
   const marks = new Map();
+  const settings = { picture: null, open: false };
   const events = [];
   const listeners = new Set();
   const store = memoryStore(hash);
@@ -48,6 +49,8 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
       return true;
     },
     receipts: () => [...marks.values()],
+    // The preview of decision 23; the engine's own is tested in host/test.mjs.
+    preview: async () => (held ? { name: text("the room"), picture: settings.picture, members: members.length, open: settings.open } : null),
     // The kernel's mayForward is tested in host/test.mjs; here a member that consents may forward.
     mayForward: async (_room, { consented }) => consented && held,
     eventsOf: () => events.slice(),
@@ -84,7 +87,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward,
   });
   transport.bind(engine);
-  window.peer = { engine, transport, store, events, contents, marks, hash, text, hex, book };
+  window.peer = { engine, transport, store, events, contents, marks, settings, room, hash, text, hex, book };
   window.markRead = async (address) => {
     const receipt = { room, identity, device, address: Uint8Array.from(address), signature: new Uint8Array(64) };
     await engine.receiveReceipt(receipt);
@@ -369,5 +372,55 @@ test("a consenting member fetches content for a member with no direct path to it
   await bo.tab.evaluate(() => window.peer.transport.forwarding(false));
   assert.equal(await cy.tab.evaluate((a) => window.peer.transport.fetch(Uint8Array.from(a)), address), null);
   for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("a non-member holding the link sees the name, picture and member count, and holds the room only once it is open", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other, holds) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o, h]) => window.setup(n, o, h), [name, other, holds]) };
+  };
+  // Zed holds no room and is no member; he holds Lea's link.
+  const lea = await open("lea", ["max"], true);
+  const zed = await open("zed", [], false);
+  await zed.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
+  await Promise.all([lea, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  await zed.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), lea.info.identity, { timeout: 30_000 });
+  const room = await lea.tab.evaluate(async () => {
+    const { engine, transport, store, text, hex, contents, settings } = window.peer;
+    settings.picture = await store.put(text("a picture"));
+    contents.add(hex(settings.picture));
+    contents.add(hex(await store.put(text("a message's text"))));
+    const bytes = text("an event of the room");
+    const message = { address: window.peer.hash(bytes), bytes, signature: null };
+    await engine.receive(message);
+    await transport.announce(message);
+    return Array.from(window.peer.room);
+  });
+  const seen = await zed.tab.evaluate(async (r) => {
+    const p = await window.peer.transport.preview(Uint8Array.from(r));
+    const picture = p.picture && (await window.peer.transport.fetch(p.picture));
+    const other = await window.peer.transport.fetch(window.peer.hash(window.peer.text("a message's text")));
+    return { name: new TextDecoder().decode(p.name), members: p.members, open: p.open,
+      picture: picture && new TextDecoder().decode(picture), other };
+  }, room);
+  assert.deepEqual(seen, { name: "the room", members: 2, open: false, picture: "a picture", other: null });
+  // Closed: asking to hold the room brings nothing.
+  await zed.tab.evaluate((r) => window.peer.transport.hold(Uint8Array.from(r)), room);
+  await zed.tab.waitForTimeout(2_000);
+  assert.equal(await zed.tab.evaluate(() => window.peer.events.length), 0);
+  // Open: it brings the room's events, so Zed could join.
+  await lea.tab.evaluate(() => { window.peer.settings.open = true; });
+  await zed.tab.evaluate((r) => window.peer.transport.hold(Uint8Array.from(r)), room);
+  await zed.tab.waitForFunction(() => window.peer.events.length === 1, null, { timeout: 10_000 });
+  for (const side of [lea, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });

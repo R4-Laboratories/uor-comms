@@ -111,7 +111,8 @@ export function webrtcTransport({
   };
 
   /** The rooms a peer may see: those listing it as invited or joined, or all, for this identity's own devices. */
-  const mayShare = (peer, room) => peer.identity && (peer.identity === hex(engine.identity)
+  // A peer holding an open room's link that asked to join may hold the room before its join lands (decision 23).
+  const mayShare = (peer, room) => peer.identity && (peer.holding.has(hex(room)) || peer.identity === hex(engine.identity)
     || engine.members(room).some((m) => m.member === peer.identity && SHARED.has(m.status)));
 
   // Introductions this device cannot judge yet, by room: it does not hold the room, or does not list
@@ -207,7 +208,7 @@ export function webrtcTransport({
   }
 
   function peerFor(from, pc) {
-    const peer = { id: from, pc, channel: null, identity: null, nonce: random(32), sent: new Set(), early: [], offered: new Set() };
+    const peer = { id: from, pc, channel: null, identity: null, nonce: random(32), sent: new Set(), early: [], offered: new Set(), previewing: new Map(), holding: new Set() };
     peers.set(from, peer);
     pc.addEventListener("connectionstatechange", () => {
       if (["failed", "closed", "disconnected"].includes(pc.connectionState)) drop(from);
@@ -314,7 +315,9 @@ export function webrtcTransport({
       // Only content an admitted message names in a room this peer may see.
       const address = unb64(message.address);
       const room = engine.rooms().find((r) => mayShare(peer, r) && engine.carries(r, address));
-      let bytes = room ? await store.get(address) : null;
+      // A previewer may fetch the picture of the room it asked about, and nothing else.
+      const picture = [...peer.previewing.values()].some((p) => p && hex(p) === hex(address));
+      let bytes = room || picture ? await store.get(address) : null;
       // The asker found no peer holding it (no direct path): a consenting member may fetch it one hop on.
       if (!bytes && room && message.relay && forwarding
         && (await engine.mayForward(room, { consented: true, directPath: false }))) {
@@ -323,6 +326,22 @@ export function webrtcTransport({
       return send(peer, { t: "got", id: message.id, bytes: bytes ? b64(bytes) : null });
     }
     if (message.t === "got") pending.get(message.id)?.(message.bytes ? unb64(message.bytes) : null);
+    // A preview of a room this device holds, for a proven peer that names it: the four fields of decision 23.
+    if (message.t === "preview") {
+      const room = unb64(message.room);
+      const seen = engine.rooms().some((r) => hex(r) === hex(room)) ? await engine.preview?.(room) : null;
+      if (seen) peer.previewing.set(hex(room), seen.picture);
+      return send(peer, { t: "previewed", id: message.id, preview: seen && { name: seen.name ? b64(seen.name) : null,
+        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open } });
+    }
+    if (message.t === "previewed") return pending.get(message.id)?.(message.preview);
+    // Asking to hold an open room, to join it: refused unless the room is open now.
+    if (message.t === "hold") {
+      const room = unb64(message.room);
+      if (!peer.previewing.has(hex(room)) || !(await engine.preview?.(room))?.open) return;
+      peer.holding.add(hex(room));
+      return offerRoom(peer, room);
+    }
     // A receipt, signed by its reader's device and checked by the engine: relayed on if it moved a marker.
     if (message.t === "read" && mayShare(peer, unb64(message.room))) {
       const receipt = fromWire(message);
@@ -485,6 +504,36 @@ export function webrtcTransport({
     async fetch(address) {
       const ready = [...peers.values()].filter((p) => p.identity);
       return (await ask(ready, address, false)) ?? ask(ready, address, true);
+    },
+    /**
+     * Asks connected peers for a room's preview (decision 23): `{ name, picture, members, open }`, name as
+     * bytes and picture as an address (fetch it with `fetch`), or null when no peer answers in five seconds.
+     */
+    preview(room) {
+      const ready = [...peers.values()].filter((p) => p.identity);
+      if (!ready.length) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const ids = [];
+        let open = ready.length;
+        const finish = (v) => { for (const id of ids) pending.delete(id); resolve(v); };
+        const timeout = setTimeout(() => finish(null), 5_000);
+        for (const peer of ready) {
+          const id = hex(random(8));
+          ids.push(id);
+          pending.set(id, (p) => {
+            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open }); }
+            else if (--open === 0) { clearTimeout(timeout); finish(null); }
+          });
+          send(peer, { t: "preview", id, room: b64(room) });
+        }
+      });
+    },
+    /**
+     * Asks connected peers to share an open room this person previewed, so it can join (`engine.join` once
+     * the room has arrived). A peer that gave no preview of it, or whose room is not open, shares nothing.
+     */
+    hold(room) {
+      for (const peer of peers.values()) if (peer.identity) send(peer, { t: "hold", room: b64(room) });
     },
     /** Gives or withdraws this person's consent to forward content for members with no direct path. */
     forwarding(on) { forwarding = Boolean(on); },
