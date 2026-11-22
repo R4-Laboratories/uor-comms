@@ -730,3 +730,35 @@ test("a room's preview is its name, picture, number of joined members and whethe
   assert.deepEqual([hex(seen.picture), seen.members, seen.open], [hex(hash(text("a picture"))), 2, true]);
   assert.equal(await ada.engine.preview(hash(text("no room"))), null);
 });
+
+test("soft-fail: a banned member's message written as the ban was is hidden on every peer; earlier and later ones are not", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createRoom();
+  await ada.engine.invite(room, ben.identity);
+  await ben.engine.join(room);
+  await ben.engine.send(room, message("seen before the ban"));
+  // A partition: what each writes now reaches the other only later.
+  const held = [];
+  wire.deliver = async (other, m) => { held.push([other, m]); };
+  const during = await ben.engine.send(room, message("written as the ban was"));
+  await ada.engine.ban(room, ben.identity);
+  wire.deliver = (other, m) => other.receive(m);
+  for (const [other, m] of held) await other.receive(m);
+  const texts = async (side) => {
+    for (const e of side.engine.timeline(room, { limit: 1000 }).events) if (e.action === ACTION.send) await side.engine.content(e.content);
+    return (await side.engine.messages(room)).messages.map((m) => m.text);
+  };
+  for (const side of [ada, ben]) {
+    assert.deepEqual(await texts(side), ["seen before the ban"]);
+    assert.equal(side.engine.timeline(room).events.find((e) => hex(e.address) === hex(during)).softFailed, true);
+  }
+  // After an unban and a new invitation, Ben's messages descend from the ban and show again.
+  await ada.engine.unban(room, ben.identity);
+  await ada.engine.invite(room, ben.identity);
+  await ben.engine.join(room);
+  await ben.engine.send(room, message("after the unban"));
+  for (const side of [ada, ben]) assert.deepEqual(await texts(side), ["seen before the ban", "after the unban"]);
+  assert.deepEqual(await ada.engine.unread(room), { count: 2, mentions: 0, missing: 0 });
+});
