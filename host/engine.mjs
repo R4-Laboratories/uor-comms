@@ -34,7 +34,7 @@ const changesNoMember = (action) => action === ACTION.send || action === ACTION.
 const keyTarget = (key) => { const t = new Uint8Array(32); new DataView(t.buffer).setBigUint64(0, BigInt(key)); return t; };
 const keyOf = (target) => Number(new DataView(target.buffer, target.byteOffset, 8).getBigUint64(0));
 /** Folded state: members by identity, and the room's changed settings by key. */
-const newState = () => Object.assign(new Map(), { settings: new Map() });
+const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [] });
 
 const citedBy = (fields) => [...fields.parents, ...fields.authorities, ...(fields.action === ACTION.redact ? [fields.target] : [])];
 
@@ -134,6 +134,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     const status = await kernel.memberStep(permitted, fields.action, target.status);
     // Not a kernel answer yet: `Comms.Member::nextPower`.
     const power = permitted && fields.action === ACTION.setPower ? Number(fields.granted) : target.power;
+    // Each permitted ban, for soft-fail: a banned member's events concurrent with it are hidden.
+    if (permitted && fields.action === ACTION.ban) state.bans.push({ target: hex(subject), address: event.address });
     state.set(hex(subject), { status, power });
   }
 
@@ -167,6 +169,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       else high = middle;
     }
     room.order.splice(low, 0, event);
+    room.ancestry = new Map();
     if (low === room.order.length - 1) await apply(room.state, event, Boolean(room.direct));
     else room.state = await fold(room.order, Boolean(room.direct));
   }
@@ -357,6 +360,34 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     return { room, bytes, allowed: await settingComposes(room.state, identity, bytes, Boolean(room.direct)) };
   }
 
+  /** Every ancestor of an event (addresses, hex), cached per room until the next event lands. */
+  function ancestorsOf(room, address) {
+    room.ancestry ??= new Map();
+    const key = hex(address);
+    if (room.ancestry.has(key)) return room.ancestry.get(key);
+    const seen = new Set();
+    const walk = [...room.events.get(key).fields.parents.map(hex)];
+    while (walk.length) {
+      const next = walk.pop();
+      if (seen.has(next)) continue;
+      seen.add(next);
+      walk.push(...room.events.get(next).fields.parents.map(hex));
+    }
+    room.ancestry.set(key, seen);
+    return seen;
+  }
+
+  /**
+   * Soft-fail: an event of a member a permitted ban removed, neither an ancestor of that ban (seen by the
+   * one who banned) nor a descendant of it (after an unban), was written as the ban was. It is held, so
+   * every peer folds the same events, and hidden. Every peer holding the same events hides the same ones.
+   */
+  function softFailed(room, event) {
+    const bans = room.state.bans.filter((b) => b.target === hex(event.fields.sender));
+    return bans.some((ban) => !ancestorsOf(room, ban.address).has(hex(event.address))
+      && !ancestorsOf(room, event.address).has(hex(ban.address)));
+  }
+
   const placeOf = (room, address) => room.order.findIndex((e) => hex(e.address) === hex(address));
 
   /**
@@ -531,7 +562,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       let mentions = 0;
       let missing = 0;
       for (const event of room.order.slice(from)) {
-        if (event.fields.action !== ACTION.send || room.redacted.has(hex(event.address))) continue;
+        if (event.fields.action !== ACTION.send || room.redacted.has(hex(event.address)) || softFailed(room, event)) continue;
         if (hex(event.fields.sender) === hex(identity)) continue;
         const content = await contentAt(event.fields.content);
         if (content === undefined) { missing += 1; continue; }
@@ -686,7 +717,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       }
       const start = Math.max(0, end - limit);
       const events = room.order.slice(start, end)
-        .map(({ address, fields, depth }) => ({ address, depth, ...fields, redacted: room.redacted.has(hex(address)) }));
+        .map((e) => ({ address: e.address, depth: e.depth, ...e.fields, redacted: room.redacted.has(hex(e.address)), softFailed: softFailed(room, e) }));
       return { events, hasMore: start > 0 };
     },
     /**
@@ -700,7 +731,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       if (!Number.isInteger(limit) || limit < 1 || limit > TIMELINE_MAX) throw new Refused("limit");
       const room = rooms.get(hex(roomId));
       if (!room) throw new Refused("unknown room");
-      const sends = room.order.filter((e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)));
+      const sends = room.order.filter((e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e));
       const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content)));
       const shown = [];
       const byAddress = new Map();
