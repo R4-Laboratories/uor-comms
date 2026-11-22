@@ -14,7 +14,8 @@ This folder is the one place in the repository where non-Prism code may grow (`a
 | `content.mjs` | Lays message content version 1 out and reads it back; the kernel judges it (operation 0d) |
 | `store.mjs` | Bytes by BLAKE3 address, one copy per address, checked on write, and every admitted event as it arrived. `memoryStore` in memory; `browserStore` in IndexedDB, across reloads and closed tabs, with `evicted` true when the browser cleared it |
 | `engine.mjs` | Rooms: create, join, leave, invite, kick, ban, unban, set power, send, receive, members, timeline |
-| `trust.mjs` | Which device key belongs to which person, until Prism ID: invite links carry a key and a one-time token, and a trusted device vouches for its person's new ones |
+| `prism.mjs` | Prism ID as signer and device verdict (decisions 24 to 26): events are signed with the frame's `frame.sign`, each signature naming its session by address; a session checks itself with the frame's `verifySession`, as of its signing; a device whose removal is heard is refused from then on |
+| `trust.mjs` | Which device key belongs to which person, for pages without Prism ID and for the tests: invite links carry a key and a one-time token, and a trusted device vouches for its person's new ones |
 | `transport.mjs` | WebRTC data channels between browsers, with ntfy.sh carrying only the setup on hourly BLAKE3-derived topics; peers prove their identity before any event moves |
 | `publish.mjs` | Publishes these modules and the holo on the site under `engine/<version>/`, named by their BLAKE3 |
 | `test.mjs` | Two or three peers in one process against the real holo |
@@ -45,7 +46,7 @@ Sending asks the kernel what to do next and does it: sign, store, announce.
 `open({ identity, device, kernel, hash, store, signer, verdict, transport })`. The host has no
 identity, no keys and no network of its own:
 
-- `signer` signs and verifies; `verdict(sender, device)` says whether a device belongs to a person. Until Prism ID answers that, pass the device book from `trust.mjs` as both (next section).
+- `signer` signs and verifies; `verdict(sender, device)` says whether a device belongs to a person. With Prism ID: `const signer = await prismSigner({ frame, verifySession, hash, store }).ready()`, then `open({ identity: signer.identity, device: signer.device, signer, verdict: (i, d) => signer.verdict(i, d), ... })` and the same `signer` to the transport. `frame` is the page's `<prism-frame>`, `verifySession` the frame's (`frame/panels.mjs`). Without it, the device book from `trust.mjs` serves as both (next section).
 - `transport` has `announce(message)` and `fetch(address)`. The tests hand messages across directly.
 
 ## Asking and receiving
@@ -113,7 +114,7 @@ A refused call rejects with an error whose `reason` names the cause. From the ke
 - **Who hears what, when.** A peer is offered a room's keys and history when it is proven, and again the moment an admitted event lets it see the room (an invitation), not only at the next meeting. A member who is removed or banned is sent the event that removed it, and nothing after.
 - **A concurrent ban (soft-fail).** An event that cites the room as it was before a ban is admitted against its own parents, so every peer keeps the same graph. A message, edit or reaction whose sender a permitted ban removed, and which is neither an ancestor of that ban (the one who banned had seen it) nor a descendant of it (written after an unban), was written as the ban was: `messages` and `unread` leave it out and `timeline` marks it `softFailed: true`. The rule reads only the graph, so every peer holding the same events hides the same ones, where Matrix judges against the state at arrival. A banned member's concurrent redaction or settings change is still applied as the fold allows: soft-fail covers messages, edits and reactions only.
 - **Sync sends every address a room holds** when two peers connect, so the first exchange grows with history.
-- **No Prism ID.** The signer and the device verdict are supplied by the caller.
+- **Prism ID, and its limits.** A session travels once per peer: in the proof, and before the first event or receipt a peer passes on that names it, so a relayed event verifies where its sender was never met. An event is checked as of its session's signing, so a session signed before a removal still checks; the verdict refuses that device once the relay tells this peer of the removal (asked at most every five minutes; the relay holds it for 30 minutes), and peers may disagree until each hears it. The engine has no device screens: the frame lists, links and removes devices. `trust.mjs` stays for pages without the frame and for the tests.
 - **No encryption.** Content is stored and fetched as given. A peer serves content by address only to a proven peer that may see a room in which an admitted message names it. Once an event is redacted its content is no longer served, fetched or kept: each peer deletes it from its store (`store.delete`) when it admits the redaction, unless another unredacted message names the same bytes. A copy taken out of the engine before that, by a page or a peer that has not yet admitted the redaction, is beyond its reach.
 - **Three rules are computed here, not asked.** An event's depth (`Comms.Fold::depthOf`, proved in
   the model; that this code matches it is tested, not proved); a member's standing at creation; the
