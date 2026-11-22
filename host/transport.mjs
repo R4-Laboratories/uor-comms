@@ -128,7 +128,10 @@ export function webrtcTransport({
   function judge(room, from, keys) {
     const members = engine.members(room);
     const admits = members.some((m) => m.member === from && m.status === 2);
-    const accepted = admits ? keys.filter((k) => members.some((m) => m.member === k.identity && SHARED.has(m.status))) : [];
+    // In an open room anyone may join, so a joined member may also vouch for a joiner the room does not
+    // list yet: without it, a member who never met a link joiner refuses the join it cannot check.
+    const open = admits && engine.isOpen?.(room) === true;
+    const accepted = admits ? keys.filter((k) => open || members.some((m) => m.member === k.identity && SHARED.has(m.status))) : [];
     const rest = keys.filter((k) => !accepted.includes(k));
     if (rest.length) keep(room, from, rest);
     return Promise.all(accepted.map((k) => signer.introduce?.(k.identity, k.key)));
@@ -287,7 +290,8 @@ export function webrtcTransport({
       // Accepted only from a joined member of the room, and only for members it lists.
       // An introduction can arrive before the room or the member it names: it waits for them.
       const room = unb64(message.room);
-      await judge(room, peer.identity, message.keys ?? []);
+      peer.judging = judge(room, peer.identity, message.keys ?? []); // set before any wait: see "event"
+      await peer.judging;
       return;
     }
     if (message.t === "have") {
@@ -308,6 +312,8 @@ export function webrtcTransport({
     if (message.t === "event") {
       const address = unb64(message.address);
       mark(peer, hex(address));
+      // An introduction sent before this event (a joiner's key before their join) is recorded first.
+      await peer.judging;
       await engine.receive({ address, bytes: unb64(message.bytes), signature: message.signature ? unb64(message.signature) : null });
       return;
     }

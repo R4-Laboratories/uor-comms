@@ -465,6 +465,10 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
      * What a non-member holding the room's link may see (decision 23): the name's bytes, the picture's
      * address, the number of joined members and whether the room is open. From this device's store only.
      */
+    /** Whether the room is open now; never changed, it is not (`aRoomIsInvitedOnlyByDefault`). */
+    isOpen(roomId) {
+      return rooms.get(hex(roomId))?.state.settings.get(SETTING.open)?.value === 1;
+    },
     async preview(roomId) {
       const room = rooms.get(hex(roomId));
       if (!room) return null;
@@ -719,7 +723,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     /**
      * A window of a room's messages as a page shows them, newest last, with edits and reactions applied.
      * Rules here are host code, not model rules: an edit counts only from the message's sender and the
-     * last in the fold order wins; a reaction counts once per member and key; a redacted message, edit
+     * last in the fold order wins; a member has one reaction, their newest (decided 2026-11-22); a redacted message, edit
      * or reaction is left out, as is content the kernel refuses. `missing` counts events whose content
      * no store or peer could give, so they could not be placed. Throws as `timeline` does.
      */
@@ -731,6 +735,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content)));
       const shown = [];
       const byAddress = new Map();
+      const reacted = new Map(); // message -> member -> { key, events }
       let missing = 0;
       sends.forEach((event, i) => {
         const content = contents[i];
@@ -755,11 +760,19 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
           Object.assign(message, { text: content.text, mentions: content.mentions, everyone: content.everyone, edited: event.address });
         }
         if (content.kind === KIND.reaction) {
-          const members = new Set(message.reactions[content.key] ?? []);
-          message.reactions[content.key] = [...members.add(hex(event.fields.sender))];
-          if (hex(event.fields.sender) === hex(identity)) (message.mine[content.key] ??= []).push(event.address);
+          const by = reacted.get(message) ?? reacted.set(message, new Map()).get(message);
+          const sender = hex(event.fields.sender);
+          by.set(sender, { key: content.key, events: [...(by.get(sender)?.events ?? []), event.address] });
         }
       });
+      // One reaction per member: the newest in the fold order. `mine` lists every one of this identity's
+      // reaction events on the message under that key, so taking it back redacts them all and none returns.
+      for (const [message, by] of reacted) {
+        for (const [member, { key, events }] of by) {
+          (message.reactions[key] ??= []).push(member);
+          if (member === hex(identity)) message.mine[key] = events;
+        }
+      }
       let end = shown.length;
       if (before !== undefined) {
         end = shown.findIndex((m) => hex(m.address) === hex(before));

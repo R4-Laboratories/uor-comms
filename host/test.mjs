@@ -494,7 +494,7 @@ test("a redaction that arrives before the event it redacts is held, then admitte
   assert.equal(ben.engine.timeline(room).events.find((e) => hex(e.address) === hex(target)).redacted, true);
 });
 
-test("messages: edits from the sender only, the last wins; one reaction per member and key; redacted ones left out", async () => {
+test("messages: edits from the sender only, the last wins; one reaction per member, the newest; redacted ones left out", async () => {
   const wire = direct();
   const ada = await peer("ada", wire);
   const ben = await peer("ben", wire);
@@ -538,6 +538,13 @@ test("messages: edits from the sender only, the last wins; one reaction per memb
   assert.equal(ofBen.mine["+1"].length, 2); // Ben reacted +1 twice; both are his
   for (const address of ofBen.mine["+1"]) await ben.engine.redact(room, address);
   assert.deepEqual((await ben.engine.messages(room)).messages[0].reactions["+1"], [hex(ada.identity)]);
+  // One reaction per member: Ada's newer heart replaces her +1, and taking it back leaves neither.
+  await say(ada, { kind: KIND.reaction, relates: first, key: "heart" });
+  const ofAda = (await ada.engine.messages(room)).messages[0];
+  assert.deepEqual(ofAda.reactions, { heart: [hex(ada.identity)] });
+  assert.deepEqual(Object.keys(ofAda.mine), ["heart"]);
+  for (const address of ofAda.mine.heart) await ada.engine.redact(room, address);
+  assert.deepEqual((await ada.engine.messages(room)).messages[0].reactions, {});
   // mayRedact is the kernel's answer for the redaction redact would send.
   assert.equal(await ben.engine.mayRedact(room, reply), true);
   assert.equal(await ada.engine.mayRedact(room, reply), true); // a direct room: both hold the creator's power

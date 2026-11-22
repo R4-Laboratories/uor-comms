@@ -22,7 +22,7 @@ import { deviceBook, newDeviceKey } from "/host/trust.mjs";
 import { blake3 } from "/try/vendor/prism-code/src/blake3.mjs";
 const hash = (b) => blake3(b);
 const text = (t) => new TextEncoder().encode(t);
-window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false } = {}) => {
+window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false } = {}) => {
   const identity = hash(text("identity " + name));
   const book = deviceBook({ hash, own: { identity, ...(await newDeviceKey()) } });
   const device = book.device;
@@ -32,7 +32,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
   let held = holds;
   const contents = new Set();
   const marks = new Map();
-  const settings = { picture: null, open: false };
+  const settings = { picture: null, open };
   const events = [];
   const listeners = new Set();
   const store = memoryStore(hash);
@@ -49,6 +49,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
       return true;
     },
     receipts: () => [...marks.values()],
+    isOpen: () => settings.open,
     // The preview of decision 23; the engine's own is tested in host/test.mjs.
     preview: async () => (held ? { name: text("the room"), picture: settings.picture, members: members.length, open: settings.open } : null),
     // The kernel's mayForward is tested in host/test.mjs; here a member that consents may forward.
@@ -62,6 +63,12 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
       events.push(message);
       held = true;
       const said = new TextDecoder().decode(message.bytes);
+      // As the engine refuses an event it cannot check: with checkKeys, a join needs its person's key.
+      if (checkKeys && said.startsWith("member ") && said.slice(7) !== name
+        && book.devicesOf(hash(text("identity " + said.slice(7)))).length === 0) {
+        events.pop();
+        return { admitted: false, reason: "signature" };
+      }
       if (said.startsWith("member ")) {
         const member = hex(hash(text("identity " + said.slice(7))));
         if (!members.includes(member)) members.push(member);
@@ -422,5 +429,49 @@ test("a non-member holding the link sees the name, picture and member count, and
   await zed.tab.evaluate((r) => window.peer.transport.hold(Uint8Array.from(r)), room);
   await zed.tab.waitForFunction(() => window.peer.events.length === 1, null, { timeout: 10_000 });
   for (const side of [lea, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("a person who joins an open room by link is introduced to members who never met them", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other, holds, options) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o, h, opt]) => window.setup(n, o, h, false, opt), [name, other, holds, options]) };
+  };
+  const say = (side, words) => side.tab.evaluate(async (w) => {
+    const { engine, transport, hash, text } = window.peer;
+    const bytes = text(w);
+    const message = { address: hash(bytes), bytes, signature: null };
+    await engine.receive(message);
+    await transport.announce(message);
+  }, words);
+  // Lea's open room has Max. Max checks every join's key, as the engine does. Zed knows only Lea's link.
+  const lea = await open("lea", ["max"], true, { open: true });
+  const max = await open("max", ["lea"], true, { open: true, checkKeys: true });
+  const zed = await open("zed", [], false);
+  await max.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
+  await zed.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
+  await Promise.all([lea, max, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  for (const side of [max, zed]) await lea.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), side.info.identity, { timeout: 30_000 });
+  await zed.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), lea.info.identity, { timeout: 30_000 });
+  await say(lea, "member lea");
+  await say(lea, "member max");
+  const room = await lea.tab.evaluate(() => Array.from(window.peer.room));
+  // Zed previews, holds the open room, and joins.
+  await zed.tab.evaluate((r) => window.peer.transport.preview(Uint8Array.from(r)), room);
+  await zed.tab.evaluate((r) => window.peer.transport.hold(Uint8Array.from(r)), room);
+  await zed.tab.waitForFunction(() => window.peer.events.length === 2, null, { timeout: 10_000 });
+  await say(zed, "member zed");
+  // Lea introduces Zed to Max though Max's room does not list him yet; Max then admits Zed's join.
+  await max.tab.waitForFunction(() => window.peer.book.devicesOf(window.peer.hash(window.peer.text("identity zed"))).length === 1, null, { timeout: 15_000 });
+  await max.tab.waitForFunction(() => window.peer.events.some((e) => new TextDecoder().decode(e.bytes) === "member zed"), null, { timeout: 15_000 });
+  for (const side of [lea, max, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
