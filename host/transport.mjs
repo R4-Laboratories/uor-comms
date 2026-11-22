@@ -291,12 +291,21 @@ export function webrtcTransport({
       setStatus();
       // What arrived before this side had checked the proof is handled now, in order.
       if (engine.keys) sendKem(peer, await engine.keys.record());
+      // This person's own profile goes to every proven peer; others' to those who share a room with them.
+      for (const r of engine.profiles?.records() ?? []) if (hex(r.identity) === hex(engine.identity) || sharesWith(peer, hex(r.identity))) sendProfile(peer, r);
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
     // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "profile") {
+      await peer.judging;
+      const record = profileFromWire(message);
+      peer.judging = engine.profiles?.receive(record);
+      await peer.judging; // a record that became someone's latest is passed on by the book's listener
+      return;
+    }
     if (message.t === "kem" || message.t === "wrap") {
       await peer.judging;
       const record = message.t === "kem" ? kemFromWire(message) : null;
@@ -352,7 +361,7 @@ export function webrtcTransport({
       const address = unb64(message.address);
       const room = engine.rooms().find((r) => mayShare(peer, r) && engine.carries(r, address));
       // A previewer may fetch the picture of the room it asked about, and nothing else.
-      const picture = [...peer.previewing.values()].some((p) => p && hex(p) === hex(address));
+      const picture = [...peer.previewing.values()].some((p) => p && hex(p) === hex(address)) || Boolean(engine.profiles?.pictured(address));
       let bytes = room || picture ? await store.get(address) : null;
       // The asker found no peer holding it (no direct path): a consenting member may fetch it one hop on.
       if (!bytes && room && message.relay && forwarding
@@ -433,6 +442,22 @@ export function webrtcTransport({
     send(peer, wrapToWire(w));
   };
 
+  // Profiles (host/profiles.mjs, decision 31): public, signed by a device of the person, passed on like records.
+  const profileToWire = (r) => ({ t: "profile", identity: b64(r.identity), device: b64(r.device), counter: r.counter, name: r.name,
+    picture: r.picture ? b64(r.picture) : null, signature: b64(r.signature) });
+  const profileFromWire = (m) => ({ identity: unb64(m.identity), device: unb64(m.device), counter: Number(m.counter), name: m.name,
+    picture: m.picture ? unb64(m.picture) : null, signature: unb64(m.signature) });
+  const sendProfile = (peer, r) => {
+    const key = "profile " + hex(r.identity) + " " + r.counter + " " + hex(r.signature);
+    if (peer.sessions.has(key)) return;
+    peer.sessions.add(key);
+    sendSession(peer, r.signature);
+    send(peer, profileToWire(r));
+  };
+  /** Whether a peer shares a room with a person: then it is passed that person's records. */
+  const sharesWith = (peer, whoHex) => whoHex === peer.identity
+    || engine.rooms().some((r) => mayShare(peer, r) && engine.members(r).some((m) => m.member === whoHex));
+
   const toWire = (r) => ({ t: "read", room: b64(r.room), identity: b64(r.identity), device: b64(r.device), address: b64(r.address), signature: b64(r.signature) });
   const fromWire = (m) => ({ room: unb64(m.room), identity: unb64(m.identity), device: unb64(m.device), address: unb64(m.address), signature: unb64(m.signature) });
 
@@ -501,6 +526,10 @@ export function webrtcTransport({
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
       engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
+      engine.profiles?.onProfile((r) => {
+        const own = hex(r.identity) === hex(engine.identity);
+        for (const peer of peers.values()) if (peer.identity && (own || sharesWith(peer, hex(r.identity)))) sendProfile(peer, r);
+      });
       engine.subscribe(({ room, address }) => {
         if (stopped || !room || !address) return;
         const event = engine.eventOf(room, address);

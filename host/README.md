@@ -15,6 +15,8 @@ This folder is the one place in the repository where non-Prism code may grow (`a
 | `store.mjs` | Bytes by BLAKE3 address, one copy per address, checked on write, and every admitted event as it arrived. `memoryStore` in memory; `browserStore` in IndexedDB, across reloads and closed tabs, with `evicted` true when the browser cleared it |
 | `engine.mjs` | Rooms: create, join, leave, invite, kick, ban, unban, set power, send, receive, members, timeline |
 | `prism.mjs` | Prism ID as signer and device verdict (decisions 24 to 26): events are signed with the frame's `frame.sign`, each signature naming its session by address; a session checks itself with the frame's `verifySession`, as of its signing; a device whose removal is heard is refused from then on |
+| `keys.mjs`, `seal.mjs` | Sealing (decisions 27 to 30): X-Wing records per device, a secret per sender and epoch wrapped to the epoch's holders, content sealed before it is addressed |
+| `profiles.mjs` | Profiles (decision 31): a person's name and picture as a record signed by one of their devices; the highest counter wins, ties to the lower BLAKE3; passed on to everyone who shares a room with them, and the picture served to proven peers |
 | `trust.mjs` | Which device key belongs to which person, for pages without Prism ID and for the tests: invite links carry a key and a one-time token, and a trusted device vouches for its person's new ones |
 | `transport.mjs` | WebRTC data channels between browsers, with ntfy.sh carrying only the setup on hourly BLAKE3-derived topics; peers prove their identity before any event moves |
 | `publish.mjs` | Publishes these modules and the holo on the site under `engine/<version>/`, named by their BLAKE3 |
