@@ -332,9 +332,16 @@ test("a refusal is named by its cause", async () => {
 
 test("the kernel reads the largest valid content and refuses one byte more, without trapping", async () => {
   const mentions = Array.from({ length: 50 }, (_, i) => hash(text("member " + i)));
-  const largest = encodeContent({ text: "x".repeat(4096), sent: 1_800_000_000_000, relates: hash(text("an event")), mentions });
-  assert.equal(largest.length + 1, 5748);
+  const attachments = Array.from({ length: 4 }, (_, i) => ({ address: hash(text("file " + i)), size: 26214400, kind: 3, thumbnail: hash(text("thumb " + i)) }));
+  const largest = encodeContent({ text: "x".repeat(4096), sent: 1_800_000_000_000, relates: hash(text("an event")), mentions, attachments });
+  assert.equal(largest.length + 1, 6088);
   assert.equal(await kernel.content(largest), "message");
+  // Attachments alone make a message; a fifth, or one over 25 MB, is refused (decision 33).
+  assert.equal(await kernel.content(encodeContent({ sent: 1_800_000_000_000, attachments: attachments.slice(0, 1) })), "message");
+  assert.equal(await kernel.content(encodeContent({ sent: 1_800_000_000_000, attachments: [...attachments, attachments[0]] })), "refused");
+  assert.equal(await kernel.content(encodeContent({ sent: 1_800_000_000_000, attachments: [{ ...attachments[0], size: 26214401 }] })), "refused");
+  const read = decodeContent(largest);
+  assert.deepEqual(read.attachments.map((a) => [hex(a.address), a.size, a.kind, hex(a.thumbnail)]), attachments.map((a) => [hex(a.address), a.size, a.kind, hex(a.thumbnail)]));
   assert.equal(await kernel.content(encodeContent({ text: "x".repeat(4097), sent: 1_800_000_000_000 })), "refused");
   assert.equal(await kernel.content(encodeContent({ text: "y".repeat(2000), sent: 1_800_000_000_000 })), "message");
   const out = encodeContent({ text: "x", sent: 1_800_000_000_000, mentions: mentions.slice(0, 2) });
@@ -813,4 +820,35 @@ test("sealed: members read each other's messages; a removed member reads none af
   assert.equal(cyView.locked, 1); // "first" is held, sealed, and its key never reached Cy
   assert.deepEqual(await texts(ben), ["first"]);
   assert.ok((await ben.engine.messages(room)).locked >= 1);
+});
+
+test("media: a sealed file travels with a message, opens for members with its name and type, and goes when the message is redacted", async () => {
+  const wire = direct();
+  const [ada, ben] = [await peer("ada", wire, { sealed: true }), await peer("ben", wire, { sealed: true })];
+  for (const [a, b] of [[ada, ben], [ben, ada]]) await b.engine.keys.learn(await a.engine.keys.record());
+  const room = await ada.engine.createRoom();
+  await ada.engine.invite(room, ben.identity);
+  await ben.engine.join(room);
+  const photo = new Uint8Array(300_000).map((_, i) => i % 251);
+  const attachment = await ada.engine.attach(room, photo, { kind: 0, name: "café.jpg", type: "image/jpeg", width: 640, height: 480, thumbnail: photo.slice(0, 500) });
+  assert.equal(attachment.size, photo.length);
+  // The store holds the file sealed: neither its bytes nor its name can be read there.
+  const held = await ada.store.get(attachment.address);
+  assert.equal(new TextDecoder().decode(held).includes("café"), false);
+  const sent = await ada.engine.send(room, encodeContent({ sent: 1_800_000_000_000, attachments: [attachment] }));
+  for (const e of ben.engine.timeline(room, { limit: 1000 }).events) if (e.action === ACTION.send) await ben.engine.content(e.content);
+  const [message] = (await ben.engine.messages(room)).messages;
+  assert.equal(message.text, "");
+  assert.equal(hex(message.attachments[0].address), hex(attachment.address));
+  const file = await ben.engine.file(message.attachments[0].address, message.sender);
+  assert.deepEqual([file.name, file.type, file.bytes.length], ["café.jpg", "image/jpeg", photo.length]);
+  assert.deepEqual(file.bytes, photo);
+  assert.ok(await ben.engine.file(message.attachments[0].thumbnail, message.sender));
+  // Opened as another sender's, it does not open.
+  assert.equal(await ben.engine.file(attachment.address, ben.identity), null);
+  // A file over 25 MB is refused before it is sealed.
+  await assert.rejects(ada.engine.attach(room, new Uint8Array(25 * 1024 * 1024 + 1)), { reason: "file size" });
+  // Redacting the message withdraws the file from every store that admits the redaction.
+  await ada.engine.redact(room, sent);
+  assert.equal(await ada.store.get(attachment.address), null);
 });

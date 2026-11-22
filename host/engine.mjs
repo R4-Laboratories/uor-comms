@@ -10,7 +10,7 @@
 //
 // Three things here are computed, not asked: an event's depth (the rule is `Comms.Fold::depthOf`),
 // a member's standing at creation, and the power a change of power leaves. Each is named where it occurs.
-import { decodeContent, KIND } from "./content.mjs";
+import { ATTACHMENT_BYTES_MAX, decodeContent, KIND } from "./content.mjs";
 import { ACTION, ZERO, decode, encode, hex, isZero } from "./event.mjs";
 
 const ABSENT = Object.freeze({ status: 0, power: 0 });
@@ -122,6 +122,33 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
    */
   async function before(left, right) {
     return (await kernel.order(left.depth, left.address, right.depth, right.address)) === "right";
+  }
+
+  const unhexBytes = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+
+  /** Records that a message names its attachments' files, so a member may fetch them (`carries`). */
+  function namesFiles(room, event, content) {
+    for (const a of content?.attachments ?? []) {
+      const naming = room.contents.get(hex(a.address)) ?? new Set();
+      room.contents.set(hex(a.address), naming.add(hex(event.address)));
+      if (a.thumbnail) room.contents.set(hex(a.thumbnail), (room.contents.get(hex(a.thumbnail)) ?? new Set()).add(hex(event.address)));
+    }
+  }
+
+  // A file's bytes before sealing: version 1, the name's length and UTF-8, the type's length and ASCII,
+  // then the file. Sealed like message content, so the name and type are as private as the file.
+  const fileEncoder = new TextEncoder();
+  function fileBytes(data, { name = "", type = "application/octet-stream" }) {
+    const n = fileEncoder.encode(String(name).normalize("NFC")).slice(0, 255), t = fileEncoder.encode(type).slice(0, 255);
+    const out = new Uint8Array(3 + n.length + t.length + data.length);
+    out[0] = 1; out[1] = n.length; out.set(n, 2); out[2 + n.length] = t.length; out.set(t, 3 + n.length); out.set(data, 3 + n.length + t.length);
+    return out;
+  }
+  function readFile(bytes) {
+    if (bytes?.[0] !== 1) return null;
+    const n = bytes[1], t = bytes[2 + n];
+    const decode = (b) => new TextDecoder().decode(b);
+    return { name: decode(bytes.subarray(2, 2 + n)), type: decode(bytes.subarray(3 + n, 3 + n + t)), bytes: bytes.subarray(3 + n + t) };
   }
 
   /** One step of the fold: the kernel says whether the event is permitted and what it leaves. */
@@ -265,6 +292,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       target.redacted.add(hex(fields.target));
       const redacted = target.events.get(hex(fields.target));
       if (namesContent(redacted.fields.action, redacted.fields.content)) await withdraw(redacted.fields.content);
+      // Its attachments too: each file a message names is withdrawn once only redacted messages name it.
+      for (const [file, naming] of target.contents) if (naming.has(hex(fields.target))) await withdraw(unhexBytes(file));
     }
     for (const parent of fields.parents) target.heads.delete(hex(parent));
     target.heads.add(hex(address));
@@ -622,7 +651,41 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       if (ring && !held) throw new Refused("unknown room");
       // Sealed in the epoch this device sees now, before it is addressed (decision 28).
       const content = await store.put(ring ? await ring.seal(room, held.state.epoch, contentBytes) : contentBytes);
-      return act(room, ACTION.send, { ...options, content });
+      const plain = decodeContent(contentBytes);
+      const address = await act(room, ACTION.send, { ...options, content });
+      const sent = rooms.get(hex(room))?.events.get(hex(address));
+      if (sent) namesFiles(rooms.get(hex(room)), sent, plain);
+      return address;
+    },
+    /**
+     * Seals a file for a room and keeps it (decision 33): the attachment to put in a message's content,
+     * `{ address, size, kind, width, height, duration, thumbnail }`. `thumbnail`, if given, is a small
+     * image's bytes, sealed the same way. The file is fetched by members only once a message names it.
+     */
+    async attach(roomId, data, { kind = 3, name = "", type, width = 0, height = 0, duration = 0, thumbnail = null } = {}) {
+      if (!(data instanceof Uint8Array) || data.length < 1 || data.length > ATTACHMENT_BYTES_MAX) throw new Refused("file size");
+      const room = rooms.get(hex(roomId));
+      if (!room) throw new Refused("unknown room");
+      const sealOne = async (bytes, meta) => {
+        const plain = fileBytes(bytes, meta);
+        return store.put(ring ? await ring.seal(roomId, room.state.epoch, plain) : plain);
+      };
+      const address = await sealOne(data, { name, type });
+      const thumb = thumbnail ? await sealOne(thumbnail, { name: "", type: "image/jpeg" }) : null;
+      return { address, size: data.length, kind, width, height, duration, thumbnail: thumb };
+    },
+    /**
+     * A file a message names, opened with its sender's key: `{ name, type, bytes }`, or null when no store
+     * or peer gives it, it does not open, or `signal` cancels. `onProgress(received, total)` hears its transfer.
+     */
+    async file(address, sender, { onProgress, signal } = {}) {
+      let bytes = await store.get(address);
+      if (!bytes) {
+        bytes = await transport.fetch(address, { onProgress, signal });
+        if (!bytes || signal?.aborted) return null;
+        await store.put(bytes, address);
+      }
+      return readFile(ring ? await ring.open(bytes, sender) : bytes);
     },
     /** What a peer's announce reaches. */
     receive: serially,
@@ -794,7 +857,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
           return;
         }
         if (!content || content.kind !== KIND.message) return;
-        const message = { address: event.address, sender: event.fields.sender, sent: Number(content.sent),
+        namesFiles(room, event, content);
+        const message = { address: event.address, sender: event.fields.sender, sent: Number(content.sent), attachments: content.attachments ?? [],
           text: content.text, mentions: content.mentions, everyone: content.everyone, forwarded: content.forwarded,
           replyTo: content.relates, edited: null, reactions: {}, mine: {} };
         shown.push(message);
