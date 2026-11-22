@@ -468,7 +468,10 @@ export function webrtcTransport({
     if (stopped) return [];
     const hour = Math.floor(now() / HOUR);
     const wanted = new Set();
-    const ids = [["identity", engine.identity], ...[...reached].map((i) => ["identity", unhexId(i)]), ...engine.rooms().map((room) => ["room", room])];
+    // A sealed room meets on topics derived from the secrets of its current epoch (decision 15, `Comms.Reach::holdsTopic`):
+    // only the epoch's holders can name them, so the room's address no longer tells anyone when its members meet.
+    const roomIds = (room) => (engine.keys ? engine.keys.topicSeeds(room, engine.encryption(room).epoch).map((seed) => ["room key", seed]) : [["room", room]]);
+    const ids = [["identity", engine.identity], ...[...reached].map((i) => ["identity", unhexId(i)]), ...engine.rooms().flatMap(roomIds)];
     for (const room of engine.rooms()) {
       for (const m of engine.members(room)) if (SHARED.has(m.status)) ids.push(["identity", Uint8Array.from(m.member.match(/../g).map((x) => parseInt(x, 16)))]);
     }
@@ -497,7 +500,7 @@ export function webrtcTransport({
     bind(api) {
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
-      engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); });
+      engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
       engine.subscribe(({ room, address }) => {
         if (stopped || !room || !address) return;
         const event = engine.eventOf(room, address);
@@ -515,8 +518,12 @@ export function webrtcTransport({
           // A member removed or banned is still told: it receives the event that removed it.
           else if (fields && peer.identity === hex(fields.target)) sendEvent(peer, event);
         }
-        // Who may see a room changes only with membership: then the topics are refreshed.
-        if (membership) refreshTopics();
+        // Who may see a room changes only with membership: then the topics are refreshed, and in a sealed
+        // room this device makes its secret for the new epoch at once, so the others can meet it there.
+        if (membership) {
+          if (engine.keys) engine.keys.ensure(room, engine.encryption(room).epoch).then(refreshTopics, () => {});
+          refreshTopics();
+        }
       });
     },
     /** Starts meeting peers: says hello on every topic now and every `helloEvery` milliseconds. */

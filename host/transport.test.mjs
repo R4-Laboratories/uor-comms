@@ -72,6 +72,8 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     },
     receipts: () => [...marks.values()],
     isOpen: () => settings.open,
+    // A sealed peer sees epoch 1 throughout; the engine's epochs are tested in host/test.mjs.
+    encryption: () => ({ sealed: true, epoch: 1 }),
     // The preview of decision 23; the engine's own is tested in host/test.mjs.
     preview: async () => (held ? { name: text("the room"), picture: settings.picture, members: members.length, open: settings.open } : null),
     // The kernel's mayForward is tested in host/test.mjs; here a member that consents may forward.
