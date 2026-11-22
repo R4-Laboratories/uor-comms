@@ -168,9 +168,16 @@ export function webrtcTransport({
     for (const listener of deliveryListeners) listener({ address: key });
   };
 
+  /** The Prism ID session a signature names goes first, once per peer: it checks itself (host/prism.mjs). */
+  const sendSession = (peer, signature) => {
+    const session = signature && signer.sessionFor?.(signature);
+    if (session && !peer.sessions.has(session)) { peer.sessions.add(session); send(peer, { t: "session", text: session }); }
+  };
+
   const sendEvent = (peer, { address, bytes, signature }) => {
     const key = hex(address);
     if (peer.sent.has(key) || peer.channel?.readyState !== "open") return;
+    sendSession(peer, signature);
     send(peer, { t: "event", bytes: b64(bytes), signature: signature ? b64(signature) : null, address: b64(address) });
     mark(peer, key);
   };
@@ -211,7 +218,7 @@ export function webrtcTransport({
   }
 
   function peerFor(from, pc) {
-    const peer = { id: from, pc, channel: null, identity: null, nonce: random(32), sent: new Set(), early: [], offered: new Set(), previewing: new Map(), holding: new Set() };
+    const peer = { id: from, pc, channel: null, identity: null, nonce: random(32), sent: new Set(), sessions: new Set(), early: [], offered: new Set(), previewing: new Map(), holding: new Set() };
     peers.set(from, peer);
     pc.addEventListener("connectionstatechange", () => {
       if (["failed", "closed", "disconnected"].includes(pc.connectionState)) drop(from);
@@ -268,10 +275,12 @@ export function webrtcTransport({
       const signature = await signer.sign(concat(PROOF, nonce));
       // The device key, a ticket per accepted invite and any vouch travel with the proof (host/trust.mjs).
       return send(peer, { t: "proof", identity: b64(engine.identity), device: b64(engine.device), signature: b64(signature),
-        key: signer.rawKey ? b64(signer.rawKey) : null, tickets: signer.ticketsFor?.(nonce) ?? [], vouch: signer.vouch ?? null });
+        key: signer.rawKey ? b64(signer.rawKey) : null, tickets: signer.ticketsFor?.(nonce) ?? [], vouch: signer.vouch ?? null,
+        session: signer.session ?? null });
     }
     if (message.t === "proof") {
       const identity = unb64(message.identity), device = unb64(message.device);
+      if (signer.learnSession && message.session) await signer.learnSession(message.session);
       if (signer.learn && message.key) {
         await signer.learn({ identity, device, rawKey: unb64(message.key), tickets: message.tickets ?? [], vouch: message.vouch, nonce: peer.nonce });
       }
@@ -286,6 +295,12 @@ export function webrtcTransport({
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
+    // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "session") {
+      peer.judging = signer.learnSession?.(message.text);
+      await peer.judging;
+      return;
+    }
     if (message.t === "introduce") {
       // Accepted only from a joined member of the room, and only for members it lists.
       // An introduction can arrive before the room or the member it names: it waits for them.
@@ -350,6 +365,7 @@ export function webrtcTransport({
     }
     // A receipt, signed by its reader's device and checked by the engine: relayed on if it moved a marker.
     if (message.t === "read" && mayShare(peer, unb64(message.room))) {
+      await peer.judging; // the reader's session, if sent just before
       const receipt = fromWire(message);
       if (await engine.receiveReceipt(receipt)) shareReceipt(receipt, peer);
       return;
@@ -386,7 +402,7 @@ export function webrtcTransport({
 
   /** Sends a receipt to every connected peer that may see its room, but the one it came from. */
   function shareReceipt(receipt, from = null) {
-    for (const peer of peers.values()) if (peer !== from && mayShare(peer, receipt.room)) send(peer, toWire(receipt));
+    for (const peer of peers.values()) if (peer !== from && mayShare(peer, receipt.room)) (sendSession(peer, receipt.signature), send(peer, toWire(receipt)));
   }
 
   /** The keys of a room's other members this device knows (introductions, decision 20). */
@@ -406,7 +422,7 @@ export function webrtcTransport({
     introduce(peer, room);
     send(peer, { t: "have", room: b64(room), addresses: engine.eventsOf(room).map((e) => hex(e.address)) });
     // Markers are not stored by peers that did not see them: each meeting offers every one held.
-    for (const receipt of engine.receipts?.(room) ?? []) send(peer, toWire(receipt));
+    for (const receipt of engine.receipts?.(room) ?? []) (sendSession(peer, receipt.signature), send(peer, toWire(receipt)));
   }
 
   function refreshTopics() {

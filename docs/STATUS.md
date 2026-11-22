@@ -120,7 +120,7 @@ The expected answers were computed by a script that restates the rules in JavaSc
 
 - BLAKE3 is collision resistant and the host computes it correctly. The kernel is told two addresses to compare; it does not hash.
 - Signatures cannot be forged and the host checks them correctly.
-- Prism ID's verdict on a device is correct. The kernel takes it as a flag and restates none of stitch's model.
+- Prism ID's verdict on a device is correct. The kernel takes it as a flag and restates none of stitch's model. The host asks it through `host/prism.mjs` (frame sessions checked with the frame's `verifySession`), tested in `host/prism.test.mjs` with real Prism ids and in `host/transport.test.mjs` between browsers; that a removal is heard depends on the relay.
 - Encryption hides content from anyone without the epoch key.
 - The network eventually delivers every event to every member.
 

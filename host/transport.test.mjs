@@ -17,14 +17,35 @@ const types = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript; c
 const page = `<!doctype html><meta charset="utf-8"><title>peer</title><script type="module">
 import { webrtcTransport, ntfyRendezvous } from "/host/transport.mjs";
 import { memoryStore } from "/host/store.mjs";
-import { hex, unhex } from "/host/event.mjs";
+import { ACTION, decode, encode, hex, unhex } from "/host/event.mjs";
 import { deviceBook, newDeviceKey } from "/host/trust.mjs";
 import { blake3 } from "/try/vendor/prism-code/src/blake3.mjs";
+import { prismSigner } from "/host/prism.mjs";
+import { verifySession } from "/frame/panels.mjs";
+import * as Prism from "/identity/prism-id.mjs";
+const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).split("+").join("-").split("/").join("_").split("=").join("");
+// A frame in memory for a new Prism id, signing as <prism-frame>'s sign does (host/prism.test.mjs has the same).
+// renew() makes a new session, as the frame does when one expires.
+async function frameFor(id) {
+  let keys, delegation;
+  const renew = async () => {
+    keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    const sessionKey = b64u(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
+    const envelope = await Prism.signAction(id, "prism/session/1", { sessionKey, expires: Date.now() + 864e5 }, { now: Date.now(), audience: location.origin });
+    delegation = { app: location.origin, envelope, records: [...id.log.values()] };
+  };
+  await renew();
+  return { renew, sign: async (bytes) => ({ signature: b64u(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, bytes))), delegation }) };
+}
 const hash = (b) => blake3(b);
 const text = (t) => new TextEncoder().encode(t);
-window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false } = {}) => {
-  const identity = hash(text("identity " + name));
-  const book = deviceBook({ hash, own: { identity, ...(await newDeviceKey()) } });
+window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false } = {}) => {
+  // With prism, the signer is Prism ID's (host/prism.mjs) and the identity a new Prism id; others are listed by window.list.
+  const frame = prism ? await frameFor(await Prism.createPrism()) : null;
+  const signed = frame ? await prismSigner({ frame, verifySession, hash }).ready() : null;
+  window.renew = () => frame.renew();
+  const identity = signed ? signed.identity : hash(text("identity " + name));
+  const book = signed ?? deviceBook({ hash, own: { identity, ...(await newDeviceKey()) } });
   const device = book.device;
   const room = hash(text("the room"));
   // An event "member <name>" lists that person; a device that holds no room yet lists nobody.
@@ -60,9 +81,13 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     async receive(message) {
       if (events.some((e) => hex(e.address) === hex(message.address))) return { admitted: true, known: true };
       if (hex(hash(message.bytes)) !== hex(message.address)) return { admitted: false, reason: "tampered" };
+      const said = new TextDecoder().decode(message.bytes);
+      // A signed send event is checked as the engine checks one: signature, then verdict.
+      const fields = signed && message.signature ? decode(message.bytes) : null;
+      if (fields && (!(await signed.verify(message.bytes, message.signature, fields.sender, fields.device))
+        || !(await signed.verdict(fields.sender, fields.device)))) return { admitted: false, reason: "signature" };
       events.push(message);
       held = true;
-      const said = new TextDecoder().decode(message.bytes);
       // As the engine refuses an event it cannot check: with checkKeys, a join needs its person's key.
       if (checkKeys && said.startsWith("member ") && said.slice(7) !== name
         && book.devicesOf(hash(text("identity " + said.slice(7)))).length === 0) {
@@ -86,6 +111,13 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
   } };
   // A peer refused here never connects directly: a stand-in for two networks with no path between them.
   const refused = new Set([].concat(refuse).map((o) => hex(hash(text("identity " + o)))));
+  window.list = (h) => { if (!members.includes(h)) members.push(h); };
+  window.refuseId = (h) => refused.add(h);
+  // A real send event, so the transport sees it is no membership change (none is introduced for it).
+  window.signed = async (words) => {
+    const bytes = encode({ action: ACTION.send, room, sender: identity, device, content: hash(text(words)) });
+    return { address: hash(bytes), bytes, signature: await signed.sign(bytes) };
+  };
   const verdict = (identity, device) => (refused.has(hex(identity)) ? false : book.verdict(identity, device));
   const transport = webrtcTransport({
     rendezvous,
@@ -473,5 +505,40 @@ test("a person who joins an open room by link is introduced to members who never
   await max.tab.waitForFunction(() => window.peer.book.devicesOf(window.peer.hash(window.peer.text("identity zed"))).length === 1, null, { timeout: 15_000 });
   await max.tab.waitForFunction(() => window.peer.events.some((e) => new TextDecoder().decode(e.bytes) === "member zed"), null, { timeout: 15_000 });
   for (const side of [lea, max, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("with Prism ID, an event relayed by a member verifies at a peer that never met its sender", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate((n) => window.setup(n, [], true, false, { prism: true }), name) };
+  };
+  // Three new Prism ids in one room. Ana and Cy refuse each other's proofs, so only Bo connects them.
+  const [ana, bo, cy] = [await open("ana"), await open("bo"), await open("cy")];
+  for (const side of [ana, bo, cy]) for (const other of [ana, bo, cy]) await side.tab.evaluate((h) => window.list(h), other.info.identity);
+  await ana.tab.evaluate((h) => window.refuseId(h), cy.info.identity);
+  await cy.tab.evaluate((h) => window.refuseId(h), ana.info.identity);
+  await Promise.all([ana, bo, cy].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  for (const side of [ana, cy]) await bo.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), side.info.identity, { timeout: 30_000 });
+  for (const side of [ana, cy]) await side.tab.waitForFunction((b) => window.peer.transport.peers().includes(b), bo.info.identity, { timeout: 30_000 });
+  // Cy's session renews after the introductions, so Ana holds none it names: Bo passes it on before the event.
+  await cy.tab.evaluate(async () => {
+    await window.renew();
+    const message = await window.signed("across networks");
+    await window.peer.engine.receive(message);
+    await window.peer.transport.announce(message);
+  });
+  const sent = await cy.tab.evaluate(() => window.peer.hex(window.peer.events.at(-1).address));
+  await ana.tab.waitForFunction((a) => window.peer.events.some((e) => window.peer.hex(e.address) === a), sent, { timeout: 10_000 });
+  assert.equal(await ana.tab.evaluate(() => window.peer.transport.peers().length), 1);
+  for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
