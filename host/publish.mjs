@@ -11,12 +11,14 @@
 //
 //   node host/publish.mjs <site dir> <holo> <live site URL> <commit>
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { blake3Hex } from "../try/vendor/prism-code/src/blake3.mjs";
 
-export const MODULES = ["content.mjs", "engine.mjs", "event.mjs", "kernel.mjs", "prism.mjs", "store.mjs", "transport.mjs", "trust.mjs"];
+export const MODULES = ["content.mjs", "engine.mjs", "event.mjs", "keys.mjs", "kernel.mjs", "prism.mjs", "seal.mjs", "store.mjs", "transport.mjs", "trust.mjs"];
+// The vendored X-Wing (host/vendor/noble), every file its lock names, under the same paths.
+const VENDOR = "vendor/noble/";
 const HOLO = "room-kernel.holo";
 
 /** The manifest of a set of files: each file's BLAKE3, and the version those name. */
@@ -46,7 +48,8 @@ export async function carried(get, current) {
     const manifest = JSON.parse(new TextDecoder().decode(raw));
     const files = {};
     for (const name of Object.keys(manifest.files ?? {})) {
-      if (!/^[a-z0-9.-]+$/.test(name)) continue;
+      // A file name, or a path of them (the vendored X-Wing): no empty, dot-only or parent segment.
+      if (!/^[a-z0-9_.-]+(\/[a-z0-9_.-]+)*$/.test(name) || name.split("/").some((part) => /^\.+$/.test(part))) continue;
       const bytes = await get(`engine/${version}/${name}`);
       if (bytes) files[name] = bytes;
     }
@@ -58,7 +61,10 @@ export async function carried(get, current) {
 async function write(site, { manifest, files }) {
   const dir = join(site, "engine", manifest.version);
   await mkdir(dir, { recursive: true });
-  for (const [name, bytes] of Object.entries(files)) await writeFile(join(dir, name), bytes);
+  for (const [name, bytes] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
+    await writeFile(join(dir, name), bytes);
+  }
   await writeFile(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -66,6 +72,8 @@ export async function publish({ site, holo, live, commit, fetcher = fetch }) {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const files = { [HOLO]: await readFile(holo) };
   for (const name of MODULES) files[name] = await readFile(join(here, name));
+  const lock = JSON.parse(await readFile(join(here, VENDOR, "noble.lock"), "utf8"));
+  for (const name of Object.keys(lock.files)) files[VENDOR + name] = await readFile(join(here, VENDOR, name));
   const current = { manifest: manifestOf(files, commit), files };
   const get = async (path) => {
     const response = await fetcher(new URL(path, live)).catch(() => null);

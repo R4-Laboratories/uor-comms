@@ -34,7 +34,12 @@ const changesNoMember = (action) => action === ACTION.send || action === ACTION.
 const keyTarget = (key) => { const t = new Uint8Array(32); new DataView(t.buffer).setBigUint64(0, BigInt(key)); return t; };
 const keyOf = (target) => Number(new DataView(target.buffer, target.byteOffset, 8).getBigUint64(0));
 /** Folded state: members by identity, and the room's changed settings by key. */
-const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [] });
+// `epoch` counts the permitted changes of membership in the fold order; `spans` is each member's epoch of
+// joining and of leaving (decision 28), the inputs of `Comms.Epoch::holdsKey`. Counted here, not asked.
+const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [], epoch: 0, spans: new Map() });
+const NEVER = 2n ** 64n - 1n; // an epoch no member leaves at
+const STATUS_JOINED = 2;
+const LOCKED = Symbol("locked"); // sealed content whose key this device does not hold yet
 
 const citedBy = (fields) => [...fields.parents, ...fields.authorities, ...(fields.action === ACTION.redact ? [fields.target] : [])];
 
@@ -57,7 +62,7 @@ const receiptBytes = (room, reader, address) => {
   return out;
 };
 
-export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true }) {
+export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null }) {
   const rooms = new Map();
   const orphans = new Map();
   const listeners = new Set();
@@ -76,6 +81,19 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
   };
 
   const standing = (state, member) => state.get(hex(member)) ?? ABSENT;
+
+  /** The members (hex) who hold a room's epoch, as the kernel answers (`Comms.Epoch::holdsKey`, operation 4). */
+  async function holders(roomId, epoch) {
+    const room = rooms.get(hex(roomId));
+    if (!room) return [];
+    const out = [];
+    for (const [member, [joinedAt, leftAt]] of room.state.spans) {
+      if (await kernel.holdsKey(joinedAt, leftAt, BigInt(epoch), false)) out.push(member);
+    }
+    return out;
+  }
+  // With `keys`, a keyring made for this engine (host/keys.mjs): message content is sealed (decision 28).
+  const ring = keys ? keys(holders) : null;
 
   // The kernel's defaults, asked once (`Comms.Settings::defaultOf`, operation 23).
   let defaults = null;
@@ -115,6 +133,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       // Not a kernel answer yet: `Comms.Create::statusAtCreation` and `powerAtCreation`. In a direct
       // room both parties hold the creator's power (`directPartiesHaveEqualPower`).
       state.set(hex(fields.sender), { status: 2, power: CREATOR_POWER });
+      state.spans.set(hex(fields.sender), [0n, NEVER]);
       if (answer === "created direct") state.set(hex(fields.target), { status: 1, power: CREATOR_POWER });
       return;
     }
@@ -136,6 +155,12 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     const power = permitted && fields.action === ACTION.setPower ? Number(fields.granted) : target.power;
     // Each permitted ban, for soft-fail: a banned member's events concurrent with it are hidden.
     if (permitted && fields.action === ACTION.ban) state.bans.push({ target: hex(subject), address: event.address });
+    if (permitted && status !== target.status) {
+      state.epoch += 1;
+      const span = state.spans.get(hex(subject));
+      if (STATUS_JOINED === status) state.spans.set(hex(subject), [BigInt(state.epoch), NEVER]);
+      else if (target.status === STATUS_JOINED && span) span[1] = BigInt(state.epoch);
+    }
     state.set(hex(subject), { status, power });
   }
 
@@ -307,13 +332,21 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
   }
 
   // Content read and judged once per address: its fields, or null when the kernel refuses it.
+  // With a keyring, message content is sealed (decision 28): opened with the key its sender made, else
+  // LOCKED until a wrap of that key arrives; unsealed content is refused, so no one can downgrade it.
   const read = new Map();
-  async function contentAt(address) {
+  async function contentAt(address, sender) {
     const key = hex(address);
     if (read.has(key)) return read.get(key);
     // The store only: a page draws from what this device holds; fetching is `content`'s.
-    const bytes = onlyRedacted(address) ? null : await store.get(address);
+    let bytes = onlyRedacted(address) ? null : await store.get(address);
     if (!bytes) return undefined; // not held yet: asked again next time
+    if (ring) {
+      const held = ring.holds(bytes);
+      if (held === false) return LOCKED;
+      bytes = held ? await ring.open(bytes, sender) : null;
+      if (!bytes) { read.set(key, null); return null; }
+    }
     // `newer`: a newer version or kind (`Comms.Content::newer`), shown as a message this engine cannot read.
     const answer = await kernel.content(bytes);
     const fields = answer === "refused" ? null : answer === "newer" ? { unknown: true, version: bytes[0], kind: bytes[1] } : decodeContent(bytes);
@@ -564,8 +597,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       for (const event of room.order.slice(from)) {
         if (event.fields.action !== ACTION.send || room.redacted.has(hex(event.address)) || softFailed(room, event)) continue;
         if (hex(event.fields.sender) === hex(identity)) continue;
-        const content = await contentAt(event.fields.content);
-        if (content === undefined) { missing += 1; continue; }
+        const content = await contentAt(event.fields.content, event.fields.sender);
+        if (content === undefined || content === LOCKED) { missing += 1; continue; }
         if (!content || !(content.unknown || content.kind === KIND.message)) continue;
         count += 1;
         if (content.everyone || content.mentions?.some((m) => hex(m) === hex(identity))) mentions += 1;
@@ -585,7 +618,10 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     /** Sends content. The content is stored by address; the event carries only the address. */
     async send(room, contentBytes, options) {
       if (["refused", "newer"].includes(await kernel.content(contentBytes))) throw new Refused("content");
-      const content = await store.put(contentBytes);
+      const held = rooms.get(hex(room));
+      if (ring && !held) throw new Refused("unknown room");
+      // Sealed in the epoch this device sees now, before it is addressed (decision 28).
+      const content = await store.put(ring ? await ring.seal(room, held.state.epoch, contentBytes) : contentBytes);
       return act(room, ACTION.send, { ...options, content });
     },
     /** What a peer's announce reaches. */
@@ -683,6 +719,14 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const found = [...rooms.values()].find((room) => room.direct && room.direct.map(hex).sort().join() === pair);
       return found?.id ?? null;
     },
+    /** The keyring, or null: the transport passes its records and wraps on. */
+    keys: ring,
+    holders,
+    /** Whether a room's messages are sealed here, and the epoch this device sees: a page says so only when true. */
+    encryption(roomId) {
+      const room = rooms.get(hex(roomId));
+      return room ? { sealed: Boolean(ring), epoch: room.state.epoch } : null;
+    },
     members(roomId) {
       const room = rooms.get(hex(roomId));
       return room ? [...room.state].map(([member, { status, power }]) => ({ member, status, power })) : [];
@@ -732,13 +776,15 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const room = rooms.get(hex(roomId));
       if (!room) throw new Refused("unknown room");
       const sends = room.order.filter((e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e));
-      const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content)));
+      const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content, e.fields.sender)));
+      let locked = 0;
       const shown = [];
       const byAddress = new Map();
       const reacted = new Map(); // message -> member -> { key, events }
       let missing = 0;
       sends.forEach((event, i) => {
-        const content = contents[i];
+        let content = contents[i];
+        if (content === LOCKED) { locked += 1; content = undefined; }
         if (content === undefined) missing += 1;
         if (content?.unknown) {
           const message = { address: event.address, sender: event.fields.sender, unknown: true, version: content.version, kind: content.kind };
@@ -779,7 +825,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         if (end < 0) throw new Refused("unknown event");
       }
       const start = Math.max(0, end - limit);
-      return { messages: shown.slice(start, end), hasMore: start > 0, missing };
+      return { messages: shown.slice(start, end), hasMore: start > 0, missing, locked };
     },
     subscribe(listener) {
       listeners.add(listener);
