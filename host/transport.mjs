@@ -459,13 +459,13 @@ export function webrtcTransport({
 
 
   // X-Wing records and wraps (host/keys.mjs): each signed by the device it speaks for, so any peer passes them on.
-  const kemToWire = (r) => ({ t: "kem", identity: b64(r.identity), device: b64(r.device), publicKey: b64(r.publicKey), signature: b64(r.signature) });
-  const kemFromWire = (m) => ({ identity: unb64(m.identity), device: unb64(m.device), publicKey: unb64(m.publicKey), signature: unb64(m.signature) });
+  const kemToWire = (r) => ({ t: "kem", identity: b64(r.identity), device: b64(r.device), publicKey: b64(r.publicKey), at: r.at, signature: b64(r.signature) });
+  const kemFromWire = (m) => ({ identity: unb64(m.identity), device: unb64(m.device), publicKey: unb64(m.publicKey), at: Number(m.at), signature: unb64(m.signature) });
   const WRAP_BYTES = ["room", "id", "sender", "device", "to", "cipherText", "sealed", "signature"];
   const wrapToWire = (w) => ({ t: "wrap", epoch: w.epoch, ...Object.fromEntries(WRAP_BYTES.map((k) => [k, b64(w[k])])) });
   const wrapFromWire = (m) => ({ epoch: Number(m.epoch), ...Object.fromEntries(WRAP_BYTES.map((k) => [k, unb64(m[k])])) });
   const sendKem = (peer, r) => {
-    const key = "kem " + hex(r.device);
+    const key = "kem " + hex(r.device) + " " + r.at; // a later record of the same device goes too
     if (!r.signature || peer.sessions.has(key)) return;
     peer.sessions.add(key);
     sendSession(peer, r.signature);
