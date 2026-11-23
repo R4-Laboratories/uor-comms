@@ -19,15 +19,15 @@ const encoder = new TextEncoder();
  * `saved`, if given, is what `save` last received: the wraps this device keeps, so its own secrets and
  * those wrapped to it open again after a reload.
  */
-export function keyring({ hash, signer, verdict, identity, device, seed, recipients, saved = [], save = () => {}, random }) {
+export function keyring({ hash, signer, verdict, identity, device, seed, recipients, saved = [], save = () => {}, random, now = () => Date.now() }) {
   const kem = deviceKem(seed);
-  const records = new Map(); // device hex -> { identity, device, publicKey, signature }
+  const records = new Map(); // device hex -> { identity, device, publicKey, at, signature }
   const keys = new Map(); // key id hex -> key
   const own = new Map(); // room hex / epoch -> key
   const wraps = new Map(); // id hex + to hex -> signed wrap
   const listeners = new Set();
   let ownRecord = null;
-  records.set(hex(device), { identity, device, publicKey: kem.publicKey, signature: null });
+  records.set(hex(device), { identity, device, publicKey: kem.publicKey, at: now(), signature: null });
 
   const persist = () => save([...wraps.values()].filter((w) => hex(w.to) === hex(device)));
 
@@ -66,16 +66,25 @@ export function keyring({ hash, signer, verdict, identity, device, seed, recipie
     publicKey: kem.publicKey,
     /** This device's X-Wing record, signed by its device: for peers. */
     async record() {
-      ownRecord ??= { identity, device, publicKey: kem.publicKey, signature: await signer.sign(kemRecordBytes(identity, device, kem.publicKey)) };
-      records.get(hex(device)).signature = ownRecord.signature;
+      const mine = records.get(hex(device));
+      ownRecord ??= { identity, device, publicKey: kem.publicKey, at: mine.at, signature: await signer.sign(kemRecordBytes(identity, device, kem.publicKey, mine.at)) };
+      mine.signature = ownRecord.signature;
       return ownRecord;
     },
-    /** A record from a peer: kept if its device signed it and may sign; then every secret its person holds is wrapped to it. */
+    /**
+     * A record from a peer: kept if its device signed it, may sign, and it is later than the one held for
+     * that device (a seed made again replaces the old key; an older record replayed changes nothing). Then
+     * every secret its person holds is wrapped to it, again where an older key had been wrapped to. Answers
+     * whether the record was new here.
+     */
     async learn(record) {
-      const { identity: who, device: by, publicKey, signature } = record ?? {};
-      if (!(publicKey instanceof Uint8Array) || records.get(hex(by))?.signature) return Boolean(records.get(hex(by)));
-      if (!(await signer.verify(kemRecordBytes(who, by, publicKey), signature, who, by)) || !(await verdict(who, by))) return false;
-      records.set(hex(by), { identity: who, device: by, publicKey, signature });
+      const { identity: who, device: by, publicKey, at, signature } = record ?? {};
+      if (!(publicKey instanceof Uint8Array) || !Number.isSafeInteger(at) || at < 0 || hex(by) === hex(device)) return false;
+      const held = records.get(hex(by));
+      if (held && held.at >= at) return false;
+      if (!(await signer.verify(kemRecordBytes(who, by, publicKey, at), signature, who, by)) || !(await verdict(who, by))) return false;
+      records.set(hex(by), { identity: who, device: by, publicKey, at, signature });
+      if (held) for (const [k, w] of wraps) if (hex(w.to) === hex(by)) wraps.delete(k); // wrapped to the old key
       for (const key of own.values()) await spread(key);
       return true;
     },

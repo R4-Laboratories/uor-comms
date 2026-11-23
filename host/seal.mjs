@@ -44,8 +44,11 @@ export function deviceKem(seed) {
   return { seed, publicKey: xwing.keygen(seed).publicKey };
 }
 
-/** The bytes a device signs to say this X-Wing key is its own: then any peer may pass the record on. */
-export const kemRecordBytes = (identity, device, publicKey) => concat(label("uor-comms device kem v1"), identity, device, publicKey);
+/**
+ * The bytes a device signs to say this X-Wing key is its own from time `at` (ms): then any peer may pass the
+ * record on, and a later record of the same device replaces an earlier one (a seed made again).
+ */
+export const kemRecordBytes = (identity, device, publicKey, at) => concat(label("uor-comms device kem v2"), identity, device, u64(at), publicKey);
 
 /** A key's id: the BLAKE3 of what it is for, who made it, and the secret. */
 export const keyId = (hash, { room, epoch, sender, device, secret }) =>

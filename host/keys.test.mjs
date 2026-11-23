@@ -166,3 +166,29 @@ test("a room's meeting topics come from its epoch's secrets: holders share them,
   assert.equal(seeds(ada, 2).length, 1);
   assert.deepEqual(seeds(ben, 2), []);
 });
+
+test("a device that makes its seed again is wrapped to again, old secrets too; an older record replayed changes nothing", async () => {
+  const w = world();
+  const ada = await w.device("ada", "ada laptop");
+  const ben = await w.device("ben", "ben laptop");
+  w.spans.set(hex(ada.identity), [0, Infinity]);
+  w.spans.set(hex(ben.identity), [0, Infinity]);
+  await meet(ada, ben);
+  const before = await ada.ring.seal(room, 1, text("before the wipe"));
+  await meet(ada, ben);
+  const oldRecord = await ben.ring.record();
+  // Ben's browser loses its seed; the same device makes a new one, with a later record.
+  await new Promise((r) => setTimeout(r, 5));
+  const benAgain = await w.device("ben", "ben laptop", [], "ben laptop, again");
+  assert.equal(await benAgain.ring.open(before, ada.identity), null); // the old wraps are to the old key
+  await meet(ada, benAgain);
+  assert.deepEqual(await benAgain.ring.open(before, ada.identity), text("before the wipe"));
+  const after = await ada.ring.seal(room, 1, text("after"));
+  await meet(ada, benAgain);
+  assert.deepEqual(await benAgain.ring.open(after, ada.identity), text("after"));
+  // The old record, replayed, is older than the one held: nothing goes back to the old key.
+  assert.equal(await ada.ring.learn(oldRecord), false);
+  const later = await ada.ring.seal(room, 2, text("later"));
+  await meet(ada, benAgain);
+  assert.deepEqual(await benAgain.ring.open(later, ada.identity), text("later"));
+});

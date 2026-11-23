@@ -849,7 +849,13 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       let missing = 0;
       sends.forEach((event, i) => {
         let content = contents[i];
-        if (content === LOCKED) { locked += 1; content = undefined; }
+        // Held, but sealed under a key that has not reached this device: a row in its place, so a page can
+        // say "waiting for this message" where it belongs. Its text and time are sealed too.
+        if (content === LOCKED) {
+          locked += 1;
+          shown.push({ address: event.address, sender: event.fields.sender, locked: true });
+          return;
+        }
         if (content === undefined) missing += 1;
         if (content?.unknown) {
           const message = { address: event.address, sender: event.fields.sender, unknown: true, version: content.version, kind: content.kind };

@@ -795,7 +795,7 @@ test("sealed: members read each other's messages; a removed member reads none af
   const room = await ada.engine.createRoom();
   for (const p of [ben, dee]) { await ada.engine.invite(room, p.identity); await p.engine.join(room); }
   const say = (side, t) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, text: t }));
-  const texts = async (side) => (await side.engine.messages(room)).messages.map((m) => m.text);
+  const texts = async (side) => (await side.engine.messages(room)).messages.filter((m) => !m.locked).map((m) => m.text);
   const fetchAll = async (side) => {
     for (const e of side.engine.timeline(room, { limit: 1000 }).events) if (e.action === ACTION.send) await side.engine.content(e.content);
   };
@@ -818,6 +818,9 @@ test("sealed: members read each other's messages; a removed member reads none af
   assert.deepEqual(await texts(cy), ["second"]);
   const cyView = await cy.engine.messages(room);
   assert.equal(cyView.locked, 1); // "first" is held, sealed, and its key never reached Cy
+  // It keeps its place as a locked row, with nothing of its content.
+  assert.deepEqual(cyView.messages.map((m) => (m.locked ? ["locked", hex(m.sender)] : m.text)), [["locked", hex(ada.identity)], "second"]);
+  assert.equal(cyView.missing, 0);
   assert.deepEqual(await texts(ben), ["first"]);
   assert.ok((await ben.engine.messages(room)).locked >= 1);
 });
