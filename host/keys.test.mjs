@@ -142,3 +142,27 @@ test("after a reload the same device opens what was wrapped to it, and its own s
   const thief = await w.device("ben", "ben laptop", ben.kept.wraps, "someone else");
   assert.equal(await thief.ring.open(sealed, ada.identity), null);
 });
+
+test("a room's meeting topics come from its epoch's secrets: holders share them, others and later epochs do not", async () => {
+  const w = world();
+  const ada = await w.device("ada", "ada laptop");
+  const ben = await w.device("ben", "ben laptop");
+  const cy = await w.device("cy", "cy laptop");
+  w.spans.set(hex(ada.identity), [0, Infinity]);
+  w.spans.set(hex(ben.identity), [0, 2]);
+  await meet(ada, ben, cy);
+  for (const side of [ada, ben]) await side.ring.ensure(room, 1);
+  await meet(ada, ben, cy);
+  const seeds = (side, epoch) => side.ring.topicSeeds(room, epoch).map(hex);
+  assert.equal(seeds(ada, 1).length, 2); // Ada's secret and Ben's
+  assert.deepEqual(seeds(ben, 1), seeds(ada, 1));
+  assert.deepEqual(seeds(cy, 1), []); // Cy holds no secret of the room
+  // A seed is not the key's id, which sealed content shows.
+  const ids = ada.ring.wrapsOf(room).map((x) => hex(x.id));
+  assert.equal(seeds(ada, 1).some((s) => ids.includes(s)), false);
+  // Ben is gone at epoch 2: Ada's new secret is not wrapped to him, so he cannot name its topic.
+  await ada.ring.ensure(room, 2);
+  await meet(ada, ben, cy);
+  assert.equal(seeds(ada, 2).length, 1);
+  assert.deepEqual(seeds(ben, 2), []);
+});

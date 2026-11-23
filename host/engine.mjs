@@ -62,7 +62,7 @@ const receiptBytes = (room, reader, address) => {
   return out;
 };
 
-export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null }) {
+export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null, profiles = null }) {
   const rooms = new Map();
   const orphans = new Map();
   const listeners = new Set();
@@ -721,6 +721,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     },
     /** The keyring, or null: the transport passes its records and wraps on. */
     keys: ring,
+    /** The profile book (host/profiles.mjs), or null: names and pictures, passed on by the transport. */
+    profiles,
     holders,
     /** Whether a room's messages are sealed here, and the epoch this device sees: a page says so only when true. */
     encryption(roomId) {

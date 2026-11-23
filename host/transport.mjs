@@ -291,12 +291,21 @@ export function webrtcTransport({
       setStatus();
       // What arrived before this side had checked the proof is handled now, in order.
       if (engine.keys) sendKem(peer, await engine.keys.record());
+      // This person's own profile goes to every proven peer; others' to those who share a room with them.
+      for (const r of engine.profiles?.records() ?? []) if (hex(r.identity) === hex(engine.identity) || sharesWith(peer, hex(r.identity))) sendProfile(peer, r);
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
     // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "profile") {
+      await peer.judging;
+      const record = profileFromWire(message);
+      peer.judging = engine.profiles?.receive(record);
+      await peer.judging; // a record that became someone's latest is passed on by the book's listener
+      return;
+    }
     if (message.t === "kem" || message.t === "wrap") {
       await peer.judging;
       const record = message.t === "kem" ? kemFromWire(message) : null;
@@ -352,7 +361,7 @@ export function webrtcTransport({
       const address = unb64(message.address);
       const room = engine.rooms().find((r) => mayShare(peer, r) && engine.carries(r, address));
       // A previewer may fetch the picture of the room it asked about, and nothing else.
-      const picture = [...peer.previewing.values()].some((p) => p && hex(p) === hex(address));
+      const picture = [...peer.previewing.values()].some((p) => p && hex(p) === hex(address)) || Boolean(engine.profiles?.pictured(address));
       let bytes = room || picture ? await store.get(address) : null;
       // The asker found no peer holding it (no direct path): a consenting member may fetch it one hop on.
       if (!bytes && room && message.relay && forwarding
@@ -433,6 +442,22 @@ export function webrtcTransport({
     send(peer, wrapToWire(w));
   };
 
+  // Profiles (host/profiles.mjs, decision 31): public, signed by a device of the person, passed on like records.
+  const profileToWire = (r) => ({ t: "profile", identity: b64(r.identity), device: b64(r.device), counter: r.counter, name: r.name,
+    picture: r.picture ? b64(r.picture) : null, signature: b64(r.signature) });
+  const profileFromWire = (m) => ({ identity: unb64(m.identity), device: unb64(m.device), counter: Number(m.counter), name: m.name,
+    picture: m.picture ? unb64(m.picture) : null, signature: unb64(m.signature) });
+  const sendProfile = (peer, r) => {
+    const key = "profile " + hex(r.identity) + " " + r.counter + " " + hex(r.signature);
+    if (peer.sessions.has(key)) return;
+    peer.sessions.add(key);
+    sendSession(peer, r.signature);
+    send(peer, profileToWire(r));
+  };
+  /** Whether a peer shares a room with a person: then it is passed that person's records. */
+  const sharesWith = (peer, whoHex) => whoHex === peer.identity
+    || engine.rooms().some((r) => mayShare(peer, r) && engine.members(r).some((m) => m.member === whoHex));
+
   const toWire = (r) => ({ t: "read", room: b64(r.room), identity: b64(r.identity), device: b64(r.device), address: b64(r.address), signature: b64(r.signature) });
   const fromWire = (m) => ({ room: unb64(m.room), identity: unb64(m.identity), device: unb64(m.device), address: unb64(m.address), signature: unb64(m.signature) });
 
@@ -468,7 +493,10 @@ export function webrtcTransport({
     if (stopped) return [];
     const hour = Math.floor(now() / HOUR);
     const wanted = new Set();
-    const ids = [["identity", engine.identity], ...[...reached].map((i) => ["identity", unhexId(i)]), ...engine.rooms().map((room) => ["room", room])];
+    // A sealed room meets on topics derived from the secrets of its current epoch (decision 15, `Comms.Reach::holdsTopic`):
+    // only the epoch's holders can name them, so the room's address no longer tells anyone when its members meet.
+    const roomIds = (room) => (engine.keys ? engine.keys.topicSeeds(room, engine.encryption(room).epoch).map((seed) => ["room key", seed]) : [["room", room]]);
+    const ids = [["identity", engine.identity], ...[...reached].map((i) => ["identity", unhexId(i)]), ...engine.rooms().flatMap(roomIds)];
     for (const room of engine.rooms()) {
       for (const m of engine.members(room)) if (SHARED.has(m.status)) ids.push(["identity", Uint8Array.from(m.member.match(/../g).map((x) => parseInt(x, 16)))]);
     }
@@ -497,7 +525,11 @@ export function webrtcTransport({
     bind(api) {
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
-      engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); });
+      engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
+      engine.profiles?.onProfile((r) => {
+        const own = hex(r.identity) === hex(engine.identity);
+        for (const peer of peers.values()) if (peer.identity && (own || sharesWith(peer, hex(r.identity)))) sendProfile(peer, r);
+      });
       engine.subscribe(({ room, address }) => {
         if (stopped || !room || !address) return;
         const event = engine.eventOf(room, address);
@@ -515,8 +547,12 @@ export function webrtcTransport({
           // A member removed or banned is still told: it receives the event that removed it.
           else if (fields && peer.identity === hex(fields.target)) sendEvent(peer, event);
         }
-        // Who may see a room changes only with membership: then the topics are refreshed.
-        if (membership) refreshTopics();
+        // Who may see a room changes only with membership: then the topics are refreshed, and in a sealed
+        // room this device makes its secret for the new epoch at once, so the others can meet it there.
+        if (membership) {
+          if (engine.keys) engine.keys.ensure(room, engine.encryption(room).epoch).then(refreshTopics, () => {});
+          refreshTopics();
+        }
       });
     },
     /** Starts meeting peers: says hello on every topic now and every `helloEvery` milliseconds. */

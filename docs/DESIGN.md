@@ -40,6 +40,9 @@ These were open in the map. Decisions 1 to 4 and 10 to 23 are the owner's instru
 | 28 | Room keys are per sender and epoch: each sender makes its own secret for an epoch on its first message there and wraps it to every device of every member the kernel says holds that epoch (`Comms.Epoch::holdsKey`, operation 4). Content is sealed with AES-256-GCM under a key derived from that secret before it is addressed, so the address names the ciphertext | ruled 2026-11-22 |
 | 29 | Wrapped keys are signed transport messages, like read receipts: sealed to one device, kept by members and passed on when peers meet, never room events, never in the order or the proofs | ruled 2026-11-22 |
 | 30 | A room's name, description and picture stay readable, so a link preview (decision 23) works; messages, edits, reactions and media are sealed | ruled 2026-11-22 |
+| 31 | A person's profile is a signed record, not a room (amends decision 18): their name (at most 64 bytes of UTF-8, NFC) and the address of their picture, with a counter, signed by any of their Prism devices. The highest counter wins, ties going to the lower BLAKE3 of the record; it travels like receipts and is kept by everyone sharing a room with them. Profiles are public: the name and picture are readable by anyone the record reaches | ruled 2026-11-22 |
+| 32 | A person's own settings across their devices (notification level, mute, pins) go over the Prism frame's app channel (`frame.appChannel`), sealed to their Prism id, and are kept sealed with `frame.workspaceKey()`: the page's, not the engine's (amends decision 18's user-data room) | ruled 2026-11-22 |
+| 33 | Media in Phase 1: attachments of at most 25 MB each, sealed under the sender's key like message content | ruled 2026-11-22 |
 
 ## Phases
 

@@ -12,6 +12,7 @@ import { hex } from "./event.mjs";
 import { deviceKem, kemRecordBytes, open as openSealed, seal as sealWith, sealedBy, senderKey, unwrap, wrap, wrapBytes } from "./seal.mjs";
 
 const wrapKey = (w) => hex(w.id) + hex(w.to);
+const encoder = new TextEncoder();
 
 /**
  * `seed` is this device's 32-byte X-Wing seed, kept sealed to the person's Prism id by the page.
@@ -80,8 +81,8 @@ export function keyring({ hash, signer, verdict, identity, device, seed, recipie
     },
     /** The records known for a person, to introduce them to a peer. */
     recordsOf: (identityHex) => [...records.values()].filter((r) => r.signature && hex(r.identity) === identityHex),
-    /** Seals content as this sender in a room's epoch, making and spreading the secret on first use. */
-    async seal(room, epoch, plain) {
+    /** This sender's secret for a room's epoch, made and spread on first use; spread again to new holders. */
+    async ensure(room, epoch) {
       await ready;
       const slot = `${hex(room)}/${epoch}`;
       if (!own.has(slot)) {
@@ -91,7 +92,20 @@ export function keyring({ hash, signer, verdict, identity, device, seed, recipie
       }
       const key = own.get(slot);
       await spread(key); // also reaches anyone who came to hold the epoch since
-      return sealWith(key, plain, ...(random ? [random] : []));
+      return key;
+    },
+    /** Seals content as this sender in a room's epoch. */
+    async seal(room, epoch, plain) {
+      return sealWith(await this.ensure(room, epoch), plain, ...(random ? [random] : []));
+    },
+    /**
+     * What a room's meeting topics are derived from in an epoch: one seed per secret held for it, the BLAKE3
+     * of a label and the secret, so the topic names no key id that sealed content shows.
+     */
+    topicSeeds(room, epoch) {
+      return [...keys.values()].filter((k) => hex(k.room) === hex(room) && k.epoch === epoch)
+        .map((k) => hash(new Uint8Array([...encoder.encode("uor-comms topic v1"), ...k.secret])))
+        .sort((a, b) => (hex(a) < hex(b) ? -1 : 1));
     },
     /** A wrap from a peer: kept to pass on if its key's device signed it; opened if it is to this device. */
     async receive(w) {
