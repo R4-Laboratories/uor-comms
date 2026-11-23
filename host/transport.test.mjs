@@ -605,6 +605,8 @@ test("a file larger than one data channel message comes in pieces, with progress
   };
   const ana = await open("ana", ["bo"]);
   const bo = await open("bo", ["ana"]);
+  // Bo accepts Ana's invite, so each knows the other's device key and their proofs check.
+  await bo.tab.evaluate((l) => window.accept(l), await ana.tab.evaluate(() => window.invite()));
   await Promise.all([ana, bo].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
   for (const [a, b] of [[ana, bo], [bo, ana]]) await a.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), b.info.identity, { timeout: 30_000 });
   const address = await ana.tab.evaluate(async () => {
