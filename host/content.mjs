@@ -8,10 +8,17 @@
 //   kind 3:      key length 1 byte (1 to 32) | key bytes
 //   kind 1 or 2: forwarded 1 byte | everyone 1 byte | mention count 1 byte (at most 50)
 //                | mentioned identities, 32 bytes each, ascending | text length 4 bytes (1 to 4,096)
-//                | text, UTF-8 | attachment count 1 byte (0 until the cipher is designed)
+//                | text, UTF-8 (0 to 4,096 bytes; 0 only for a message with attachments)
+//                | attachment count 1 byte (at most 4, none in an edit) | attachments, 85 bytes each:
+//                  address 32 (of the sealed file) | size 8 (1 to 25 MB) | kind 1 (0 image, 1 video,
+//                  2 audio, 3 file) | width 4 | height 4 | duration 4 (ms) | thumbnail address 32 (zero: none)
 // Nothing follows.
 
 export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3 });
+export const ATTACHMENT = Object.freeze({ image: 0, video: 1, audio: 2, file: 3 });
+export const ATTACHMENTS_MAX = 4;
+export const ATTACHMENT_BYTES_MAX = 25 * 1024 * 1024;
+const ZERO = new Uint8Array(32);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -22,7 +29,7 @@ function compare(left, right) {
 
 /** Content fields to bytes. Text is normalised to NFC and CRLF to LF; mentions are sorted. */
 export function encodeContent({ kind = KIND.message, sent = 0, relates = null, text = "", key = "",
-  mentions = [], everyone = false, forwarded = false }) {
+  mentions = [], everyone = false, forwarded = false, attachments = [] }) {
   const out = [1, kind];
   const time = new DataView(new ArrayBuffer(8));
   time.setBigUint64(0, BigInt(sent));
@@ -40,7 +47,16 @@ export function encodeContent({ kind = KIND.message, sent = 0, relates = null, t
   const body = encoder.encode(text.normalize("NFC").replace(/\r\n?/g, "\n"));
   const size = new DataView(new ArrayBuffer(4));
   size.setUint32(0, body.length);
-  out.push(...new Uint8Array(size.buffer), ...body, 0);
+  out.push(...new Uint8Array(size.buffer), ...body, attachments.length);
+  for (const a of attachments) {
+    const fixed = new DataView(new ArrayBuffer(21));
+    fixed.setBigUint64(0, BigInt(a.size));
+    fixed.setUint8(8, a.kind ?? ATTACHMENT.file);
+    fixed.setUint32(9, a.width ?? 0);
+    fixed.setUint32(13, a.height ?? 0);
+    fixed.setUint32(17, a.duration ?? 0);
+    out.push(...a.address, ...new Uint8Array(fixed.buffer), ...(a.thumbnail ?? ZERO));
+  }
   return Uint8Array.from(out);
 }
 
@@ -59,8 +75,16 @@ export function decodeContent(bytes) {
     const mentions = Array.from({ length: count }, (_, i) => bytes.slice(at + 3 + 32 * i, at + 35 + 32 * i));
     const textAt = at + 3 + 32 * count;
     const length = view.getUint32(textAt);
+    const listAt = textAt + 4 + length;
+    const attachments = Array.from({ length: bytes[listAt] ?? 0 }, (_, i) => {
+      const a = listAt + 1 + 85 * i;
+      const thumbnail = bytes.slice(a + 53, a + 85);
+      return { address: bytes.slice(a, a + 32), size: Number(view.getBigUint64(a + 32)), kind: bytes[a + 40],
+        width: view.getUint32(a + 41), height: view.getUint32(a + 45), duration: view.getUint32(a + 49),
+        thumbnail: thumbnail.some((b) => b !== 0) ? thumbnail : null };
+    });
     return { ...content, forwarded: bytes[at] === 1, everyone: bytes[at + 1] === 1, mentions,
-      text: decoder.decode(bytes.slice(textAt + 4, textAt + 4 + length)) };
+      text: decoder.decode(bytes.slice(textAt + 4, textAt + 4 + length)), attachments };
   } catch {
     return null;
   }

@@ -21,6 +21,8 @@ const PROOF = encoder.encode("uor-comms peer proof v1");
 const HOUR = 3_600_000;
 const SHARED = new Set([1, 2]); // invited, joined
 const PART = 3_000; // ntfy.sh takes messages up to 4,096 bytes; larger ones are split.
+const PIECE = 64 * 1024; // a data channel message carries at most this much of a file; well under browsers' limits
+const FETCH_MAX = 25 * 1024 * 1024 + 2 * 1024; // a sealed file of 25 MB with its name, type and seal (decision 33)
 
 /**
  * The default ICE servers: one public STUN server, which learns each peer's public address and nothing
@@ -368,9 +370,13 @@ export function webrtcTransport({
         && (await engine.mayForward(room, { consented: true, directPath: false }))) {
         bytes = await ask([...peers.values()].filter((p) => p.identity && p !== peer), address, false);
       }
-      return send(peer, { t: "got", id: message.id, bytes: bytes ? b64(bytes) : null });
+      // A large file goes in pieces: the asker names an offset, and each answer carries the whole size.
+      const total = bytes ? bytes.length : 0;
+      const offset = Number.isSafeInteger(message.offset) && message.offset >= 0 ? message.offset : 0;
+      const piece = bytes ? bytes.subarray(offset, offset + PIECE) : null;
+      return send(peer, { t: "got", id: message.id, bytes: piece ? b64(piece) : null, total });
     }
-    if (message.t === "got") pending.get(message.id)?.(message.bytes ? unb64(message.bytes) : null);
+    if (message.t === "got") pending.get(message.id)?.(message.bytes ? unb64(message.bytes) : null, Number(message.total) || 0, peer);
     // A preview of a room this device holds, for a proven peer that names it: the four fields of decision 23.
     if (message.t === "preview") {
       const room = unb64(message.room);
@@ -402,24 +408,55 @@ export function webrtcTransport({
    * Bytes by address from the given peers, checked against the address; null after five seconds.
    * With `relay`, a peer that lacks them may forward the request one hop (it is sent on without `relay`).
    */
-  function ask(ready, address, relay) {
-    if (!ready.length) return Promise.resolve(null);
+  function ask(ready, address, relay, { onProgress, signal } = {}) {
+    if (!ready.length || signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       let open = ready.length;
       const ids = [];
-      const finish = (bytes) => { for (const id of ids) pending.delete(id); resolve(bytes); };
+      let settled = false;
+      const finish = (bytes) => { if (settled) return; settled = true; for (const id of ids) pending.delete(id); clearTimeout(timeout); resolve(bytes); };
       const timeout = setTimeout(() => finish(null), 5_000);
+      signal?.addEventListener("abort", () => finish(null), { once: true });
       for (const peer of ready) {
         const id = hex(random(8));
         ids.push(id);
-        pending.set(id, (bytes) => {
-          if (bytes && hex(hash(bytes)) === hex(address)) { clearTimeout(timeout); finish(bytes); }
-          else if (--open === 0) { clearTimeout(timeout); finish(null); }
+        pending.set(id, (first, total, from) => {
+          if (settled) return;
+          if (!first) { if (--open === 0) finish(null); return; }
+          // The first peer that answers gives the rest, piece by piece; the whole is checked against the address.
+          clearTimeout(timeout);
+          settled = true;
+          for (const other of ids) pending.delete(other);
+          rest(from, address, first, total, { onProgress, signal }).then(resolve, () => resolve(null));
         });
-        send(peer, { t: "get", id, address: b64(address), relay });
+        send(peer, { t: "get", id, address: b64(address), relay, offset: 0 });
       }
     });
   }
+
+  /** The remaining pieces of a file from one peer, after its first answer; null if any piece fails or is cancelled. */
+  async function rest(peer, address, first, total, { onProgress, signal }) {
+    if (total > FETCH_MAX || first.length > total) return null;
+    const whole = new Uint8Array(total);
+    whole.set(first);
+    let have = first.length;
+    onProgress?.(have, total);
+    while (have < total) {
+      if (signal?.aborted) return null;
+      const piece = await new Promise((done) => {
+        const id = hex(random(8));
+        const timer = setTimeout(() => { pending.delete(id); done(null); }, 10_000);
+        pending.set(id, (bytes) => { clearTimeout(timer); pending.delete(id); done(bytes); });
+        send(peer, { t: "get", id, address: b64(address), relay: false, offset: have });
+      });
+      if (!piece || piece.length === 0 || have + piece.length > total) return null;
+      whole.set(piece, have);
+      have += piece.length;
+      onProgress?.(have, total);
+    }
+    return hex(hash(whole)) === hex(address) ? whole : null;
+  }
+
 
   // X-Wing records and wraps (host/keys.mjs): each signed by the device it speaks for, so any peer passes them on.
   const kemToWire = (r) => ({ t: "kem", identity: b64(r.identity), device: b64(r.device), publicKey: b64(r.publicKey), signature: b64(r.signature) });
@@ -600,9 +637,9 @@ export function webrtcTransport({
      * Bytes by address from connected peers, checked against the address. When none holds them, asks
      * again for a consenting member to fetch them one hop on (the member relay); null if that fails too.
      */
-    async fetch(address) {
+    async fetch(address, options = {}) {
       const ready = [...peers.values()].filter((p) => p.identity);
-      return (await ask(ready, address, false)) ?? ask(ready, address, true);
+      return (await ask(ready, address, false, options)) ?? ask(ready, address, true, options);
     },
     /**
      * Asks connected peers for a room's preview (decision 23): `{ name, picture, members, open }`, name as

@@ -83,7 +83,7 @@ theorem{
     attachments : Nat,
     keyLength : Nat
   ],
-  statement: (((not (kind =? 3)) && (Comms.Content::fieldsAllowed version kind relates forwarded everyone mentions 0 attachments keyLength)) = false),
+  statement: (((not (kind =? 3)) && (((not (kind =? 1)) || (attachments =? 0)) && (Comms.Content::fieldsAllowed version kind relates forwarded everyone mentions 0 attachments keyLength))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::fieldsAllowed]},
   axioms: [Quot.sound, propext]
 }
@@ -125,7 +125,7 @@ theorem{
 }
 
 theorem{
-  name: attachmentsWaitForTheCipher,
+  name: atMostFourAttachments,
   parameters: [
     version : Nat,
     kind : Nat,
@@ -137,7 +137,24 @@ theorem{
     attachments : Nat,
     keyLength : Nat
   ],
-  statement: (((not (kind =? 3)) && ((0 <? attachments) && (Comms.Content::fieldsAllowed version kind relates forwarded everyone mentions textLength attachments keyLength))) = false),
+  statement: (((not (kind =? 3)) && ((4 <? attachments) && (Comms.Content::fieldsAllowed version kind relates forwarded everyone mentions textLength attachments keyLength))) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::fieldsAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: anEditCarriesNoAttachments,
+  parameters: [
+    version : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat,
+    keyLength : Nat
+  ],
+  statement: (((0 <? attachments) && (Comms.Content::fieldsAllowed version 2 relates forwarded everyone mentions textLength attachments keyLength)) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::fieldsAllowed]},
   axioms: [Quot.sound, propext]
 }
@@ -222,6 +239,30 @@ theorem{
   parameters: [value : Bytes, start : Nat, remaining : Nat],
   statement: ((Comms.Content::keyClean value start (remaining + 1)) = ((not (((Comms.Content::byteOf value (start + remaining)) =? 0) || (((Comms.Content::byteOf value (start + remaining)) =? 9) || (((Comms.Content::byteOf value (start + remaining)) =? 10) || (((Comms.Content::byteOf value (start + remaining)) =? 13) || ((Comms.Content::byteOf value (start + remaining)) =? 32)))))) && (Comms.Content::keyClean value start remaining))),
   proof: simplify{definitions: [Comms.Content::keyClean]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: anAttachmentOverTwentyFiveMegabytesIsRefused,
+  parameters: [value : Bytes, at : Nat],
+  statement: (((26214400 <? (Comms.Content::numberOf value (at + 32) 8 0)) && (Comms.Content::attachmentValid value at)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::attachmentValid]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: anEmptyAttachmentIsRefused,
+  parameters: [value : Bytes, at : Nat],
+  statement: ((((Comms.Content::numberOf value (at + 32) 8 0) =? 0) && (Comms.Content::attachmentValid value at)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::attachmentValid]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: attachmentScanStepsDown,
+  parameters: [value : Bytes, start : Nat, remaining : Nat],
+  statement: ((Comms.Content::attachmentsValid value start (remaining + 1)) = ((Comms.Content::attachmentValid value (start + (prim multiply 85 remaining : Nat))) && (Comms.Content::attachmentsValid value start remaining))),
+  proof: simplify{definitions: [Comms.Content::attachmentsValid]},
   axioms: [Quot.sound, propext]
 }
 

@@ -589,3 +589,45 @@ test("sealed with Prism ID: a key wrapped to a member is relayed to it by a memb
   for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
+
+test("a file larger than one data channel message comes in pieces, with progress, and a cancelled fetch gives nothing", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o]) => window.setup(n, o), [name, other]) };
+  };
+  const ana = await open("ana", ["bo"]);
+  const bo = await open("bo", ["ana"]);
+  // Bo accepts Ana's invite, so each knows the other's device key and their proofs check.
+  await bo.tab.evaluate((l) => window.accept(l), await ana.tab.evaluate(() => window.invite()));
+  await Promise.all([ana, bo].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  for (const [a, b] of [[ana, bo], [bo, ana]]) await a.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), b.info.identity, { timeout: 30_000 });
+  const address = await ana.tab.evaluate(async () => {
+    const { store, hex, contents } = window.peer;
+    const at = await store.put(new Uint8Array(1_000_000).map((_, i) => i % 253));
+    contents.add(hex(at));
+    return Array.from(at);
+  });
+  const got = await bo.tab.evaluate(async (a) => {
+    const steps = [];
+    const bytes = await window.peer.transport.fetch(Uint8Array.from(a), { onProgress: (have, total) => steps.push([have, total]) });
+    return { length: bytes?.length, ok: bytes ? bytes.every((b, i) => b === i % 253) : false, steps: steps.length, last: steps.at(-1) };
+  }, address);
+  assert.deepEqual([got.length, got.ok, got.last], [1_000_000, true, [1_000_000, 1_000_000]]);
+  assert.ok(got.steps >= 16); // 64 KiB pieces
+  const cancelled = await bo.tab.evaluate(async (a) => {
+    const stop = new AbortController();
+    const bytes = await window.peer.transport.fetch(Uint8Array.from(a), { onProgress: () => stop.abort(), signal: stop.signal });
+    return bytes === null;
+  }, address);
+  assert.equal(cancelled, true);
+  for (const side of [ana, bo]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
