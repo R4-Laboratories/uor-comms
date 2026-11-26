@@ -576,6 +576,42 @@ test("messages: edits from the sender only, the last wins; one reaction per memb
   await assert.rejects(ada.engine.messages(room, { limit: 0 }), { reason: "limit" });
 });
 
+test("versions: a message as sent, then each edit by its sender in order; another's edit and a redacted one left out", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const say = (side, fields) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  const first = await say(ada, { text: "frist" });
+  const second = await say(ada, { kind: KIND.edit, relates: first, text: "first?", sent: 1_800_000_000_001 });
+  await say(ben, { kind: KIND.edit, relates: first, text: "ben rewrites ada" });
+  const withdrawn = await say(ada, { kind: KIND.edit, relates: first, text: "withdrawn" });
+  await ada.engine.redact(room, withdrawn);
+  const last = await say(ada, { kind: KIND.edit, relates: first, text: "first", sent: 1_800_000_000_002 });
+  const other = await say(ada, { text: "never edited" });
+  const gone = await say(ada, { text: "deleted" });
+  await ada.engine.redact(room, gone);
+  for (const e of ben.engine.timeline(room, { limit: 1000 }).events) {
+    if (e.action === ACTION.send && !e.redacted) await ben.engine.content(e.content);
+  }
+  for (const side of [ada, ben]) {
+    const versions = await side.engine.versions(room, first);
+    assert.deepEqual(versions.map((v) => v.text), ["frist", "first?", "first"]);
+    assert.deepEqual(versions.map((v) => hex(v.address)), [first, second, last].map(hex));
+    assert.deepEqual(versions.map((v) => v.sent), [1_800_000_000_000, 1_800_000_000_001, 1_800_000_000_002]);
+    // The last version is the one `messages` shows.
+    const shown = (await side.engine.messages(room)).messages[0];
+    assert.deepEqual([shown.text, hex(shown.edited)], [versions[2].text, hex(versions[2].address)]);
+    assert.deepEqual((await side.engine.versions(room, other)).map((v) => v.text), ["never edited"]);
+    // Only a message has versions: not an edit, not a redacted message, not an address the room lacks.
+    await assert.rejects(side.engine.versions(room, second), { reason: "unknown event" });
+    await assert.rejects(side.engine.versions(room, gone), { reason: "unknown event" });
+    await assert.rejects(side.engine.versions(room, hash(text("nothing"))), { reason: "unknown event" });
+    await assert.rejects(side.engine.versions(hash(text("no room")), first), { reason: "unknown room" });
+  }
+});
+
 test("redacted content is deleted from every store and not fetched again, unless another message names the same bytes", async () => {
   const wire = direct();
   const ada = await peer("ada", wire);
