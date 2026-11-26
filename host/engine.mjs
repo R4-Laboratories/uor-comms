@@ -981,6 +981,32 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       }));
       return rows.filter(Boolean);
     },
+    /**
+     * A message's versions, oldest first: as sent, then each edit by its sender in the fold order. The
+     * last is the one `messages` shows. A redacted edit is left out, as is one whose content this
+     * device does not hold or cannot open yet. Host code, not a model rule. Throws `unknown room`, or
+     * `unknown event` when the address is not a message, an emote or a thread message that is shown.
+     */
+    async versions(roomId, address) {
+      const room = rooms.get(hex(roomId));
+      if (!room) throw new Refused("unknown room");
+      const shown = (e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e);
+      const read = async (e) => {
+        const content = await contentAt(e.fields.content, e.fields.sender);
+        return content && content !== LOCKED && !content.unknown ? content : null;
+      };
+      const origin = room.events.get(hex(address));
+      const first = origin && shown(origin) ? await read(origin) : null;
+      if (!EDITABLE.includes(first?.kind)) throw new Refused("unknown event"); // a message, an emote or a thread message
+      const version = (e, c) => ({ address: e.address, sent: Number(c.sent), text: c.text, mentions: c.mentions, everyone: c.everyone });
+      const own = room.order.filter((e) => e !== origin && shown(e) && hex(e.fields.sender) === hex(origin.fields.sender));
+      const contents = await Promise.all(own.map(read));
+      const edits = own.flatMap((e, i) => {
+        const c = contents[i];
+        return c?.kind === KIND.edit && c.relates && hex(c.relates) === hex(address) ? [version(e, c)] : [];
+      });
+      return [version(origin, first), ...edits];
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

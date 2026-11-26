@@ -53,7 +53,7 @@ The engine follows the four phases of its brief. The client's phases are its own
 | 1. Study Matrix | `docs/MATRIX-MAP.md` | done |
 | 2. Design | this file, with the decisions above | in use; open decisions are listed at the end |
 | 3. Specify and verify in LexLean | `app/src/Comms`; `docs/STATUS.md` says what is proved, tested and assumed | under way |
-| 4. Build and publish, in slices: (1) identity and 1:1 text, (2) rooms and state, (3) encryption and multi-device, (4) media, (5) 1:1 voice and video, (6) group calls, (7) spaces, threads and the rest | `host/`, the kernel holo, the site | slice 1 under way: rooms, send and receive run in the host between peers in one process; no transport, persistence, Prism ID or encryption yet |
+| 4. Build and publish, in slices: (1) identity and 1:1 text, (2) rooms and state, (3) encryption and multi-device, (4) media, (5) 1:1 voice and video, (6) group calls, (7) spaces, threads and the rest | `host/`, the kernel holo, the site | slices 1 to 4 are in `host/` as host code, tested and not proved (`host/README.md`, `docs/STATUS.md`): rooms and state, a browser store and a WebRTC transport, Prism ID as signer (decision 24), sealed content and keys per sender and epoch (decisions 27 to 30), attachments (decision 33). Not done in them: confirming that a contact's Prism ID is theirs, and reaching peers across real networks. Slices 5 to 7 are not started |
 
 ## Where each server job goes
 
@@ -109,7 +109,7 @@ An event has one byte form. Parents and authorities are each in ascending order 
 
 **Sending.** `Comms.Send` composes an event only when `Comms.Rules` permits the action against the sender's state and the form is canonical; otherwise it returns no bytes. The host then reports three steps in order: signed, stored, announced. The core asks for one step at a time, a report for any other step changes nothing, and so an address is announced only after its bytes are stored. The sent event becomes a head of the room and the heads it cites stop being heads.
 
-**Message content.** The bytes behind an event's content address, before encryption (`Comms.Content`, version 1): a message, an edit or a reaction, with the sender's claimed time for display only, and the address of the event it replies to, replaces or answers. Text is the source as typed, LF only. Mentions are identity addresses in ascending order; the list, not the text, decides who is notified. Attachments wait for the cipher. `host/content.mjs` lays it out.
+**Message content.** The bytes behind an event's content address, before encryption (`Comms.Content`, version 1): a message, an edit or a reaction, with the sender's claimed time for display only, and the address of the event it replies to, replaces or answers. Text is the source as typed, LF only. Mentions are identity addresses in ascending order; the list, not the text, decides who is notified. A message carries up to four attachments, each the address of a sealed file of 1 byte to 25 MB (decision 33); an edit carries none. `host/content.mjs` lays it out.
 
 **More kinds of content.** Six more kinds of version 1 (`Comms.Content::laterAllowed`, `markAllowed`), so an engine that does not know them shows a placeholder and loses nothing. Four are laid out as a message is: an emote (4); a thread message (5), which names its thread's first message; a contact card (6), which mentions exactly the person and carries their invite link as its text; and a location (7), whose text is one `geo:` URI and which mentions nobody. A card and a location answer no message and carry no attachment. Two say nothing beyond the message they name: a pin (8) and an unpin (9). A pin is content and not a room setting, so whoever may send may pin, a direct room pins as any other, and two members who pin different messages at once both stand; for each message the last pin or unpin in the fold order decides. Proposed 2026-11-26 with the pull request that adds them, for the owner's ruling: the kinds and their numbers, a flat thread, and pinning open to every member who may send.
 
@@ -153,7 +153,6 @@ An event has one byte form. Parents and authorities are each in ascending order 
 - The host (`host/`) folds events by depth, then address. The depth is `Comms.Fold::depthOf`, one more than the deepest parent, so a parent is always folded first (`shallowerEventPrecedes`). The host computes the depth itself; the kernel compares the keys.
 - The kernel says whether an event may be composed; it does not return the bytes. A redaction is asked through its own operation.
 - The ban race: a ban and an event from the banned member that do not see each other. Rank decides it; the security argument is not proved.
-- Group keys between users: how a room key is wrapped to each member's devices.
 - Confirming that a contact's Prism ID is theirs.
 - Group calls, large rooms, abuse control, waking mobile devices.
 - Embedding kappa-registry's store in a browser, and BLAKE3 as its default.
