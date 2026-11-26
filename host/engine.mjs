@@ -985,6 +985,25 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       return { messages: shown.slice(start, end), hasMore: start > 0, missing, locked };
     },
     /**
+     * Lets a member of the space a room names in (setting 8, decision 36): invites `asker` when the room
+     * names a space, this device holds that space and is joined in it, the asker is joined in it, the
+     * asker was never a member of the room, and the kernel would admit this identity's invitation. Someone
+     * who left or was removed is not let back in this way: an invitation by hand is needed. Answers
+     * whether it invited. The invitation is an ordinary event, signed in this person's name, and it is
+     * what the kernel judges: no rule of one room reads another's events.
+     */
+    async admitFromSpace(roomId, asker) {
+      const room = rooms.get(hex(roomId));
+      const named = room?.state.settings.get(SETTING.joinFrom)?.content;
+      const space = named && !isZero(named) ? rooms.get(hex(named)) : null;
+      if (!space) return false;
+      const joined = (who) => standing(space.state, who).status === STATUS_JOINED;
+      if (!joined(identity) || !joined(asker) || standing(room.state, asker).status !== 0) return false;
+      if (!(await this.offered(roomId, asker)).includes("invite")) return false;
+      await this.invite(roomId, asker);
+      return true;
+    },
+    /**
      * The rooms a space lists, in the order they were listed: `{ room, by, entry }`, the room's address,
      * who listed it and the listing's own event. Listing and unlisting are content (kinds 14 and 15), so
      * whoever may send in the space keeps its list, and for each room the last of the two in the fold order

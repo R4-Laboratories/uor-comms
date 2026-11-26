@@ -984,6 +984,46 @@ test("spaces: a space is a room marked as one that lists rooms; its admins keep 
   await assert.rejects(ada.engine.children(hash(text("no room"))), { reason: "unknown room" });
 });
 
+test("a member of the space a room names is let in by an invitation from a member of both, once, and never back in after leaving", async () => {
+  const wire = direct();
+  const [ada, ben, cy, di] = [await peer("ada", wire), await peer("ben", wire), await peer("cy", wire), await peer("di", wire)];
+  const space = await ada.engine.createSpace();
+  const room = await ada.engine.createRoom();
+  for (const p of [ben, cy]) { await ada.engine.invite(space, p.identity); await p.engine.join(space); }
+  const status = (engine, where, who) => standing(engine, where, who.identity)?.status ?? 0;
+  // The room names no space yet: nobody is let in.
+  assert.equal(await ada.engine.admitFromSpace(room, ben.identity), false);
+  await ada.engine.changeSetting(room, "joinFrom", space);
+  // Di is no member of the space; Ben is. Ada, in both, invites Ben, and Ben joins as anyone invited does.
+  assert.equal(await ada.engine.admitFromSpace(room, di.identity), false);
+  assert.equal(await ada.engine.admitFromSpace(room, ben.identity), true);
+  assert.equal(status(ada.engine, room, ben), 1);
+  assert.equal(await ada.engine.admitFromSpace(room, ben.identity), false); // already invited: not twice
+  await ben.engine.join(room);
+  assert.equal(status(ada.engine, room, ben), 2);
+  // Cy is in the space and not in the room, so Cy's device lets nobody in: it does not hold the room.
+  assert.equal(await cy.engine.admitFromSpace(room, di.identity), false);
+  // Ben, now in both, may invite (inviting needs power 0), so Ben lets Cy in.
+  assert.equal(await ben.engine.admitFromSpace(room, cy.identity), true);
+  await cy.engine.join(room);
+  // Someone who left, or was removed, is not let back in this way.
+  await ada.engine.kick(room, cy.identity);
+  assert.equal(await ada.engine.admitFromSpace(room, cy.identity), false);
+  assert.equal(await ben.engine.admitFromSpace(room, cy.identity), false);
+  // Where inviting needs power the member lacks, the kernel's answer stands: nobody is let in by them.
+  await ada.engine.invite(space, di.identity);
+  await di.engine.join(space);
+  await ada.engine.changeSetting(room, "power.invite", 50);
+  assert.equal(await ben.engine.admitFromSpace(room, di.identity), false);
+  assert.equal(await ada.engine.admitFromSpace(room, di.identity), true);
+  // The setting cleared, nobody is let in.
+  const other = await ada.engine.createRoom();
+  await ada.engine.changeSetting(other, "joinFrom", space);
+  await ada.engine.changeSetting(other, "joinFrom", null);
+  assert.equal(await ada.engine.admitFromSpace(other, ben.identity), false);
+  assert.equal(await ada.engine.admitFromSpace(hash(text("no room")), ben.identity), false);
+});
+
 test("a device forwards for a member only with consent, as a joined member, and only without a direct path", async () => {
   const wire = direct();
   const ada = await peer("ada", wire);

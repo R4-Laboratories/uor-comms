@@ -69,7 +69,7 @@ export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.
 export function webrtcTransport({
   rendezvous, signer, verdict, hash, store,
   RTCPeerConnectionClass = globalThis.RTCPeerConnection,
-  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, forward = false, now = () => Date.now(),
+  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, forward = false, admit = false, now = () => Date.now(),
   random = (n) => crypto.getRandomValues(new Uint8Array(n)),
 }) {
   const self = hex(random(16));
@@ -89,6 +89,9 @@ export function webrtcTransport({
   // Whether this device forwards content for members with no direct path to its holder: the person's
   // consent (`Comms.Reach::mayForward` needs it), off unless given.
   let forwarding = Boolean(forward);
+  // Whether this device invites, in its person's name, a member of the space a room names who asks to be
+  // let in (decision 36). Sending an event for someone needs their consent: off unless given.
+  let admitting = Boolean(admit);
   // Typing (item 12): never stored or ordered. A notice lasts `typingFor` unless renewed.
   const typists = new Map(); // room hex -> Map(identity hex -> timer)
   const typingListeners = new Set();
@@ -386,6 +389,15 @@ export function webrtcTransport({
         picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open, space: Boolean(seen.space) } });
     }
     if (message.t === "previewed") return pending.get(message.id)?.(message.preview);
+    // Asking to be let into a room as a member of the space it names: the engine decides and invites.
+    if (message.t === "admit") {
+      let ok = false;
+      try {
+        ok = admitting && Boolean(await engine.admitFromSpace?.(unb64(message.room), unhexId(peer.identity)));
+      } catch { /* refused by the kernel, or the room moved on: the asker hears no */ }
+      return send(peer, { t: "admitted", id: message.id, ok });
+    }
+    if (message.t === "admitted") return pending.get(message.id)?.(message.ok === true);
     // Asking to hold an open room, to join it: refused unless the room is open now.
     if (message.t === "hold") {
       const room = unb64(message.room);
@@ -673,6 +685,32 @@ export function webrtcTransport({
     },
     /** Gives or withdraws this person's consent to forward content for members with no direct path. */
     forwarding(on) { forwarding = Boolean(on); },
+    /**
+     * Gives or withdraws this person's consent to invite, in their name, a member of the space a room names
+     * who asks to be let in (`engine.admitFromSpace`).
+     */
+    admitting(on) { admitting = Boolean(on); },
+    /**
+     * Asks connected peers to let this person into a room as a member of the space it names (decision 36).
+     * True once a peer says it invited; false when none does in five seconds. The invitation then arrives
+     * as any other, with the room, and `engine.join` answers it.
+     */
+    askIn(room) {
+      const ready = [...peers.values()].filter((p) => p.identity);
+      if (!ready.length) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const ids = [];
+        let open = ready.length;
+        const finish = (v) => { clearTimeout(timeout); for (const id of ids) pending.delete(id); resolve(v); };
+        const timeout = setTimeout(() => finish(false), 5_000);
+        for (const peer of ready) {
+          const id = hex(random(8));
+          ids.push(id);
+          pending.set(id, (ok) => { if (ok) finish(true); else if (--open === 0) finish(false); });
+          send(peer, { t: "admit", id, room: b64(room) });
+        }
+      });
+    },
     /** Meets a person by identity though no room is shared yet: after accepting their invite. */
     reach(identity) {
       reached.add(hex(identity));

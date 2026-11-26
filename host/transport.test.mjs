@@ -40,7 +40,9 @@ async function frameFor(id) {
 }
 const hash = (b) => blake3(b);
 const text = (t) => new TextEncoder().encode(t);
-window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false, sealed = false } = {}) => {
+window.asked = [];
+window.admits = [];
+window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false, sealed = false, admit = false } = {}) => {
   // With prism, the signer is Prism ID's (host/prism.mjs) and the identity a new Prism id; others are listed by window.list.
   const frame = prism ? await frameFor(await Prism.createPrism()) : null;
   const signed = frame ? await prismSigner({ frame, verifySession, hash }).ready() : null;
@@ -76,6 +78,9 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     encryption: () => ({ sealed: true, epoch: 1 }),
     // The preview of decision 23; the engine's own is tested in host/test.mjs.
     preview: async () => (held ? { name: text("the room"), picture: settings.picture, members: members.length, open: settings.open } : null),
+    // The engine's rule for letting a space member in is tested in host/test.mjs; here it lets in whoever
+    // the page lists in window.admits, and records who asked.
+    admitFromSpace: async (_room, asker) => { window.asked.push(hex(asker)); return window.admits.includes(hex(asker)); },
     // The kernel's mayForward is tested in host/test.mjs; here a member that consents may forward.
     mayForward: async (_room, { consented }) => consented && held,
     eventsOf: () => events.slice(),
@@ -126,7 +131,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     rendezvous,
     signer: book,
     verdict,
-    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward,
+    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward, admit,
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
@@ -469,6 +474,45 @@ test("a non-member holding the link sees the name, picture and member count, and
   await lea.tab.evaluate(() => { window.peer.settings.open = true; });
   await zed.tab.evaluate((r) => window.peer.transport.hold(Uint8Array.from(r)), room);
   await zed.tab.waitForFunction(() => window.peer.events.length === 1, null, { timeout: 10_000 });
+  for (const side of [lea, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("a peer asked to let a space member in answers only with its person's consent, and as its engine decides", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other, holds, options) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o, h, x]) => window.setup(n, o, h, false, x), [name, other, holds, options]) };
+  };
+  const lea = await open("lea", ["max"], true, {});
+  const zed = await open("zed", [], false, {});
+  await zed.tab.evaluate((l) => window.accept(l), await lea.tab.evaluate(() => window.invite()));
+  await Promise.all([lea, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  await zed.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), lea.info.identity, { timeout: 30_000 });
+  await lea.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), zed.info.identity, { timeout: 30_000 });
+  const room = await lea.tab.evaluate(() => Array.from(window.peer.room));
+  const ask = () => zed.tab.evaluate((r) => window.peer.transport.askIn(Uint8Array.from(r)), room);
+  // Without Lea's consent her device asks its engine nothing and answers no.
+  await lea.tab.evaluate((z) => { window.admits = [z]; }, zed.info.identity);
+  assert.equal(await ask(), false);
+  assert.deepEqual(await lea.tab.evaluate(() => window.asked), []);
+  // With it, the engine is asked about the proven peer, and its answer is the answer.
+  await lea.tab.evaluate(() => window.peer.transport.admitting(true));
+  assert.equal(await ask(), true);
+  assert.deepEqual(await lea.tab.evaluate(() => window.asked), [zed.info.identity]);
+  await lea.tab.evaluate(() => { window.admits = []; });
+  assert.equal(await ask(), false);
+  // Consent withdrawn: no again, and the engine is not asked.
+  await lea.tab.evaluate((z) => { window.admits = [z]; window.peer.transport.admitting(false); }, zed.info.identity);
+  assert.equal(await ask(), false);
+  assert.equal(await lea.tab.evaluate(() => window.asked.length), 2);
   for (const side of [lea, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
