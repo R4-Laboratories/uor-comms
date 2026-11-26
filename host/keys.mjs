@@ -103,6 +103,14 @@ export function keyring({ hash, signer, verdict, identity, device, seed, recipie
       await spread(key); // also reaches anyone who came to hold the epoch since
       return key;
     },
+    /**
+     * Wraps every secret this sender made in a room to whoever holds its epoch now and has no wrap yet:
+     * in a room that shares history, a member who joins comes to hold earlier epochs.
+     */
+    async again(room) {
+      await ready;
+      for (const key of [...own.values()]) if (hex(key.room) === hex(room)) await spread(key);
+    },
     /** Seals content as this sender in a room's epoch. */
     async seal(room, epoch, plain) {
       return sealWith(await this.ensure(room, epoch), plain, ...(random ? [random] : []));

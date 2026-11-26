@@ -825,6 +825,63 @@ test("sealed: members read each other's messages; a removed member reads none af
   assert.ok((await ben.engine.messages(room)).locked >= 1);
 });
 
+test("shared history: a joiner reads what was written while sharing was on, never what was written while it was off, and a removed member nothing after", async () => {
+  const wire = direct();
+  const [ada, ben, cy, di] = [await peer("ada", wire, { sealed: true }), await peer("ben", wire, { sealed: true }),
+    await peer("cy", wire, { sealed: true }), await peer("di", wire, { sealed: true })];
+  const all = [ada, ben, cy, di];
+  for (const a of all) for (const b of all) if (a !== b) await b.engine.keys.learn(await a.engine.keys.record());
+  const room = await ada.engine.createRoom();
+  await ada.engine.invite(room, ben.identity);
+  await ben.engine.join(room);
+  const say = (side, t) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, text: t }));
+  const view = async (side) => {
+    for (const e of side.engine.timeline(room, { limit: 1000 }).events) if (e.action === ACTION.send) await side.engine.content(e.content);
+    return (await side.engine.messages(room)).messages.map((m) => (m.locked ? "locked" : m.text));
+  };
+  // A wrap is handed to a peer at once but opened in its own time: let the keyrings finish.
+  const settle = () => new Promise((done) => setTimeout(done, 200));
+  // Off by default, and only who may change settings turns it on; a direct room never shares.
+  assert.equal((await ada.engine.state(room)).history, false);
+  await assert.rejects(ben.engine.changeSetting(room, "history", true), { reason: "needs power" });
+  const pair = await ada.engine.createDirect(ben.identity);
+  assert.equal(await ada.engine.mayChangeSetting(pair, "history", true), false);
+  await say(ada, "before sharing");
+  const epoch = ada.engine.encryption(room).epoch;
+  await ada.engine.changeSetting(room, "history", true);
+  // Switching it on begins an epoch, so nothing written before is in a shared one.
+  assert.equal(ada.engine.encryption(room).epoch, epoch + 1);
+  assert.equal((await ben.engine.state(room)).history, true);
+  await say(ada, "shared by ada");
+  await say(ben, "shared by ben");
+  await ada.engine.invite(room, cy.identity);
+  await cy.engine.join(room);
+  await settle();
+  assert.deepEqual(await view(cy), ["locked", "shared by ada", "shared by ben"]);
+  // Switching it off begins an epoch too: what follows is for its members only.
+  await ada.engine.changeSetting(room, "history", false);
+  await say(ada, "after sharing");
+  assert.deepEqual(await view(cy), ["locked", "shared by ada", "shared by ben", "after sharing"]);
+  await ada.engine.invite(room, di.identity);
+  await di.engine.join(room);
+  await say(ben, "with di");
+  await settle();
+  assert.deepEqual(await view(di), ["locked", "shared by ada", "shared by ben", "locked", "with di"]);
+  // Switching it on again opens nothing written while it was off.
+  await ada.engine.changeSetting(room, "history", true);
+  await settle();
+  assert.deepEqual(await view(di), ["locked", "shared by ada", "shared by ben", "locked", "with di"]);
+  // A removed member holds nothing from its removal on, shared or not.
+  await ada.engine.kick(room, cy.identity);
+  await say(ada, "without cy");
+  await settle();
+  assert.deepEqual((await view(cy)).at(-1), "locked");
+  assert.deepEqual((await view(di)).at(-1), "without cy");
+  for (const side of [ada, ben]) {
+    assert.deepEqual(await view(side), ["before sharing", "shared by ada", "shared by ben", "after sharing", "with di", "without cy"]);
+  }
+});
+
 test("media: a sealed file travels with a message, opens for members with its name and type, and goes when the message is redacted", async () => {
   const wire = direct();
   const [ada, ben] = [await peer("ada", wire, { sealed: true }), await peer("ben", wire, { sealed: true })];

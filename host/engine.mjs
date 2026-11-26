@@ -16,9 +16,9 @@ import { ACTION, ZERO, decode, encode, hex, isZero } from "./event.mjs";
 const ABSENT = Object.freeze({ status: 0, power: 0 });
 // Room settings by key (`Comms.Settings`): the target's first word names one, `granted` holds a number,
 // `content` the address of a name, description or picture. Defaults are the kernel's (`defaultOf`).
-const SETTING = Object.freeze({ name: 0, description: 1, picture: 2, open: 3, settings: 4, redact: 5 });
+const SETTING = Object.freeze({ name: 0, description: 1, picture: 2, open: 3, settings: 4, redact: 5, history: 6 });
 const POWER_KEYS = Object.freeze({ invite: 12, kick: 13, ban: 14, unban: 15, send: 16, setPower: 17, redact: 5, settings: 4 });
-const KEYS = [0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17];
+const KEYS = [0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17];
 const requiredKey = (action) => 10 + action; // `Comms.Settings::requiredKey`
 const CREATOR_POWER = 100;
 // Events held for a missing parent, at most; the oldest is dropped first. Not a model rule.
@@ -36,7 +36,16 @@ const keyOf = (target) => Number(new DataView(target.buffer, target.byteOffset, 
 /** Folded state: members by identity, and the room's changed settings by key. */
 // `epoch` counts the permitted changes of membership in the fold order; `spans` is each member's epoch of
 // joining and of leaving (decision 28), the inputs of `Comms.Epoch::holdsKey`. Counted here, not asked.
-const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [], epoch: 0, spans: new Map() });
+// `shared` holds the epochs whose history is shared with members who join later: an epoch is shared when
+// the room's history setting was on as the epoch began, and a change of that setting begins an epoch,
+// so what was written while sharing was off is never opened to a later joiner by switching it on.
+const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [], epoch: 0, spans: new Map(), shared: new Set() });
+const sharing = (state) => state.settings.get(SETTING.history)?.value === 1;
+/** Begins an epoch: counted here, not asked (the kernel answers only who holds a given epoch). */
+const nextEpoch = (state) => {
+  state.epoch += 1;
+  if (sharing(state)) state.shared.add(state.epoch);
+};
 const NEVER = 2n ** 64n - 1n; // an epoch no member leaves at
 const STATUS_JOINED = 2;
 const LOCKED = Symbol("locked"); // sealed content whose key this device does not hold yet
@@ -88,7 +97,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     if (!room) return [];
     const out = [];
     for (const [member, [joinedAt, leftAt]] of room.state.spans) {
-      if (await kernel.holdsKey(joinedAt, leftAt, BigInt(epoch), false)) out.push(member);
+      if (await kernel.holdsKey(joinedAt, leftAt, BigInt(epoch), room.state.shared.has(Number(epoch)))) out.push(member);
     }
     return out;
   }
@@ -167,7 +176,9 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     if (fields.action === ACTION.change) {
       // A refused change keeps the value (`aRefusedChangeKeepsTheValue`); a permitted one sets it.
       if (await settingComposes(state, fields.sender, event.bytes, direct)) {
+        const shared = sharing(state);
         state.settings.set(keyOf(fields.target), { value: Number(fields.granted), content: fields.content });
+        if (sharing(state) !== shared) nextEpoch(state);
       }
       return;
     }
@@ -183,7 +194,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     // Each permitted ban, for soft-fail: a banned member's events concurrent with it are hidden.
     if (permitted && fields.action === ACTION.ban) state.bans.push({ target: hex(subject), address: event.address });
     if (permitted && status !== target.status) {
-      state.epoch += 1;
+      nextEpoch(state);
       const span = state.spans.get(hex(subject));
       if (STATUS_JOINED === status) state.spans.set(hex(subject), [BigInt(state.epoch), NEVER]);
       else if (target.status === STATUS_JOINED && span) span[1] = BigInt(state.epoch);
@@ -224,6 +235,9 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     room.ancestry = new Map();
     if (low === room.order.length - 1) await apply(room.state, event, Boolean(room.direct));
     else room.state = await fold(room.order, Boolean(room.direct));
+    // Who holds an earlier epoch changes only in a room that shares history: then this sender's secrets
+    // are wrapped to whoever came to hold them (a member who joined).
+    if (ring && room.state.shared.size > 0 && event.fields.action !== ACTION.send) await ring.again(room.id);
   }
 
   async function permitted(room, fields, bytes) {
@@ -407,8 +421,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       key = SETTING[setting];
       // Asking (`mayChangeSetting`) only names the bytes; changing stores them.
       if (value !== null) content = keep ? await store.put(value) : hash(value);
-    } else if (setting === "open") {
-      key = SETTING.open;
+    } else if (setting === "open" || setting === "history") {
+      key = SETTING[setting];
       granted = value ? 1 : 0;
     } else if (setting.startsWith("power.") && setting.slice(6) in POWER_KEYS) {
       key = POWER_KEYS[setting.slice(6)];
@@ -549,7 +563,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const power = {};
       for (const [name, key] of Object.entries(POWER_KEYS)) power[name] = await valueOf(room.state, key);
       return { name: content(SETTING.name), description: content(SETTING.description), picture: content(SETTING.picture),
-        open: (await valueOf(room.state, SETTING.open)) === 1, power, direct: Boolean(room.direct) };
+        open: (await valueOf(room.state, SETTING.open)) === 1, history: (await valueOf(room.state, SETTING.history)) === 1,
+        power, direct: Boolean(room.direct) };
     },
     /**
      * Changes one setting by event. `setting` is `name`, `description` or `picture` with content bytes

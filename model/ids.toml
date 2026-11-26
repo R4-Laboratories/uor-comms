@@ -137,7 +137,7 @@ statement = "The engine offers a member exactly the actions it admits, holds an 
 id = "RK-18"
 level = "build"
 suite = "room"
-statement = "Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only or open; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50"
+statement = "Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only or open, and history is shared with members who join later or is not; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50"
 
 [[id]]
 id = "FR-01"
