@@ -25,17 +25,38 @@ function world() {
   // Who holds which epoch: identity hex -> [joinedAt, leftAt].
   const spans = new Map();
   const recipients = async (_room, epoch) => [...spans].filter(([, [j, l]]) => j <= epoch && epoch < l).map(([i]) => i);
-  async function device(person, name, saved = [], seedName = name) {
+  async function device(person, name, saved = [], seedName = name, { vault = false, savedCopies = [] } = {}) {
     const identity = id(person), deviceId = id(name);
     const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
     register.set(hex(deviceId), { identity: hex(identity), publicKey: pair.publicKey });
     const signer = { sign: async (b) => new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, b)), verify };
-    const kept = { wraps: saved };
-    const ring = keyring({ hash, signer, verdict, identity, device: deviceId, seed: id("seed " + seedName), recipients, saved, save: (w) => { kept.wraps = w; } });
+    const kept = { wraps: saved, copies: savedCopies };
+    const ring = keyring({ hash, signer, verdict, identity, device: deviceId, seed: id("seed " + seedName), recipients, saved, save: (w) => { kept.wraps = w; },
+      ...(vault ? { vault: await vaultOf(person), savedCopies, saveCopies: (c) => { kept.copies = c; } } : {}) });
     await ring.ready;
     return { identity, device: deviceId, ring, kept };
   }
   return { device, spans, removed, register };
+}
+
+/**
+ * A stand-in for sealing to a person's own id: one AES-GCM key per person, which every device of theirs
+ * holds and nobody else does, as the id's private boundary key is.
+ */
+async function vaultOf(person) {
+  const key = await crypto.subtle.importKey("raw", id("vault " + person), "AES-GCM", false, ["encrypt", "decrypt"]);
+  return {
+    seal: async (bytes) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      return Uint8Array.from([...iv, ...new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes))]);
+    },
+    open: async (bytes) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, key, bytes.subarray(12))),
+  };
+}
+
+/** Passes every copy each ring holds to the others, as members meeting would. */
+async function meetCopies(...sides) {
+  for (const a of sides) for (const c of a.ring.copiesOf(room)) for (const b of sides) if (b !== a) await b.ring.receiveCopy(c);
 }
 
 /** Passes every wrap and record each ring makes or holds to the others, as members meeting would. */
@@ -191,4 +212,82 @@ test("a device that makes its seed again is wrapped to again, old secrets too; a
   const later = await ada.ring.seal(room, 2, text("later"));
   await meet(ada, benAgain);
   assert.deepEqual(await benAgain.ring.open(later, ada.identity), text("later"));
+});
+
+test("copies: a person's new device reads history from copies members kept, with no sender online; nobody else opens them", async () => {
+  const w = world();
+  const ada = await w.device("ada", "ada laptop", [], "ada laptop", { vault: true });
+  const ben = await w.device("ben", "ben laptop", [], "ben laptop", { vault: true });
+  const cy = await w.device("cy", "cy laptop", [], "cy laptop", { vault: true });
+  for (const p of [ada, ben, cy]) w.spans.set(hex(p.identity), [0, Infinity]);
+  await meet(ada, ben, cy);
+  const fromAda = await ada.ring.seal(room, 1, text("from ada"));
+  const fromBen = await ben.ring.seal(room, 1, text("from ben"));
+  await meet(ada, ben, cy);
+  await meetCopies(ada, ben, cy);
+  // Each of the three holds two keys, so there are six copies, and every member keeps them all.
+  for (const side of [ada, ben, cy]) assert.equal(side.ring.copiesOf(room).length, 6);
+  // Ada's laptop is gone and so is Ben's: Ada's new phone meets only Cy, who made neither key for Ada's phone.
+  const phone = await w.device("ada", "ada phone", [], "ada phone", { vault: true });
+  assert.equal(phone.ring.holds(fromBen), false);
+  for (const c of cy.ring.copiesOf(room)) await phone.ring.receiveCopy(c);
+  assert.deepEqual(await phone.ring.open(fromAda, ada.identity), text("from ada"));
+  assert.deepEqual(await phone.ring.open(fromBen, ben.identity), text("from ben"));
+  // Cy kept Ada's copies and cannot open them: a copy opens only with its owner's vault.
+  const stranger = await w.device("dee", "dee laptop", [], "dee laptop", { vault: true });
+  for (const c of cy.ring.copiesOf(room)) await stranger.ring.receiveCopy(c);
+  assert.equal(stranger.ring.holds(fromAda), false);
+  // A ring without a vault makes no copy and opens none, and still passes copies on.
+  const plain = await w.device("ben", "ben phone");
+  for (const c of cy.ring.copiesOf(room)) await plain.ring.receiveCopy(c);
+  assert.equal(plain.ring.holds(fromAda), false);
+  assert.equal(plain.ring.copiesOf(room).length, 6);
+});
+
+test("copies: one signed by another's device, by a removed device, too large, or for a person who does not hold the epoch is refused", async () => {
+  const w = world();
+  const ada = await w.device("ada", "ada laptop", [], "ada laptop", { vault: true });
+  const ben = await w.device("ben", "ben laptop", [], "ben laptop", { vault: true });
+  const mal = await w.device("mal", "mal laptop", [], "mal laptop", { vault: true });
+  w.spans.set(hex(ada.identity), [0, Infinity]);
+  w.spans.set(hex(ben.identity), [0, Infinity]);
+  await meet(ada, ben, mal);
+  await ada.ring.seal(room, 1, text("x"));
+  await meet(ada, ben, mal);
+  const [good] = ada.ring.copiesOf(room).filter((c) => hex(c.owner) === hex(ada.identity));
+  const fresh = async () => (await w.device("ben", "ben tablet " + Math.random())).ring;
+  assert.equal(await (await fresh()).receiveCopy(good), true);
+  assert.equal(await (await fresh()).receiveCopy({ ...good, owner: ben.identity }), false); // not signed by a device of Ben's
+  assert.equal(await (await fresh()).receiveCopy({ ...good, sealed: Uint8Array.from([...good.sealed, 0]) }), false); // changed after signing
+  assert.equal(await (await fresh()).receiveCopy({ ...good, sealed: new Uint8Array(4097) }), false);
+  assert.equal(await (await fresh()).receiveCopy({ ...good, epoch: 2 }), false);
+  // Mal is no holder of the epoch: nobody keeps a copy for Mal, though Mal's own device signed it.
+  await mal.ring.seal(room, 1, text("parked"));
+  const [parked] = mal.ring.copiesOf(room).filter((c) => hex(c.owner) === hex(mal.identity));
+  assert.ok(parked);
+  assert.equal(await (await fresh()).receiveCopy(parked), false);
+  // A removed device's copies are refused from then on.
+  w.removed.add(hex(ada.device));
+  assert.equal(await (await fresh()).receiveCopy(good), false);
+});
+
+test("copies: a member removed at an epoch has no copy of a later key, and copies survive a reload of the device that keeps them", async () => {
+  const w = world();
+  const ada = await w.device("ada", "ada laptop", [], "ada laptop", { vault: true });
+  const ben = await w.device("ben", "ben laptop", [], "ben laptop", { vault: true });
+  w.spans.set(hex(ada.identity), [0, Infinity]);
+  w.spans.set(hex(ben.identity), [0, 2]); // Ben is removed at epoch 2
+  await meet(ada, ben);
+  const early = await ada.ring.seal(room, 1, text("early"));
+  const late = await ada.ring.seal(room, 2, text("late"));
+  await meet(ada, ben);
+  await meetCopies(ada, ben);
+  const ofBen = ada.ring.copiesOf(room).filter((c) => hex(c.owner) === hex(ben.identity));
+  assert.deepEqual(ofBen.map((c) => c.epoch), [1]);
+  // Ada's laptop reloads: it still keeps Ben's copy, and Ben's new device reads the early message from it.
+  const adaAgain = await w.device("ada", "ada laptop", ada.kept.wraps, "ada laptop", { vault: true, savedCopies: ada.kept.copies });
+  const benPhone = await w.device("ben", "ben phone", [], "ben phone", { vault: true });
+  for (const c of adaAgain.ring.copiesOf(room)) await benPhone.ring.receiveCopy(c);
+  assert.deepEqual(await benPhone.ring.open(early, ada.identity), text("early"));
+  assert.equal(await benPhone.ring.open(late, ada.identity), null);
 });
