@@ -133,7 +133,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     rendezvous,
     signer: book,
     verdict,
-    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward, admit,
+    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
@@ -267,6 +267,18 @@ test("two browsers meet over the rendezvous, prove their identities, sync, forwa
   await ben.tab.waitForTimeout(2_000);
   assert.deepEqual(await typingIn(ben), []);
   assert.equal(await ben.tab.evaluate(() => window.peer.events.length), 2); // nothing typed became an event
+
+  // Presence is a choice: nobody is shown present until they say so, it is renewed while on, and off says so at once.
+  const presentAt = (side) => side.tab.evaluate(() => window.peer.transport.presentNow());
+  assert.deepEqual(await presentAt(ben), []);
+  await ada.tab.evaluate(() => window.peer.transport.presence(true));
+  await ben.tab.waitForFunction((a) => window.peer.transport.presentNow().includes(a), ada.info.identity, { timeout: 5_000 });
+  assert.deepEqual(await presentAt(ada), []); // Ben has not chosen to show himself
+  await ben.tab.waitForTimeout(2_500); // longer than a notice lasts: it was renewed
+  assert.deepEqual(await presentAt(ben), [ada.info.identity]);
+  await ada.tab.evaluate(() => window.peer.transport.presence(false));
+  await ben.tab.waitForFunction(() => window.peer.transport.presentNow().length === 0, null, { timeout: 5_000 });
+  assert.equal(await ben.tab.evaluate(() => window.peer.events.length), 2); // presence is no event either
   assert.deepEqual(await ada.tab.evaluate(() => window.peer.book.devicesOf(window.peer.hash(window.peer.text("identity ben"))).length), 1);
 
   // Cam accepts only Ada's link. Once Ada announces Cam as a member, she introduces Ben to Cam and Cam to Ben

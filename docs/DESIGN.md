@@ -55,7 +55,7 @@ The engine follows the four phases of its brief. The client's phases are its own
 | 1. Study Matrix | `docs/MATRIX-MAP.md` | done |
 | 2. Design | this file, with the decisions above | in use; open decisions are listed at the end |
 | 3. Specify and verify in LexLean | `app/src/Comms`; `docs/STATUS.md` says what is proved, tested and assumed | under way |
-| 4. Build and publish, in slices: (1) identity and 1:1 text, (2) rooms and state, (3) encryption and multi-device, (4) media, (5) 1:1 voice and video, (6) group calls, (7) spaces, threads and the rest | `host/`, the kernel holo, the site | slice 1 under way: rooms, send and receive run in the host between peers in one process; no transport, persistence, Prism ID or encryption yet |
+| 4. Build and publish, in slices: (1) identity and 1:1 text, (2) rooms and state, (3) encryption and multi-device, (4) media, (5) 1:1 voice and video, (6) group calls, (7) spaces, threads and the rest | `host/`, the kernel holo, the site | slices 1 to 4 run in the host and are tested: Prism ID signs, events and content persist in the browser, browsers meet over WebRTC, content is sealed, attachments travel. Of slice 7: threads, pins, polls, spaces, asking to join, reports and presence. Slices 5 and 6 (calls) have rules in the model and no media code. Not tested across real networks or NATs |
 
 ## Where each server job goes
 
@@ -159,9 +159,12 @@ An event has one byte form. Parents and authorities are each in ascending order 
 - The host (`host/`) folds events by depth, then address. The depth is `Comms.Fold::depthOf`, one more than the deepest parent, so a parent is always folded first (`shallowerEventPrecedes`). The host computes the depth itself; the kernel compares the keys.
 - The kernel says whether an event may be composed; it does not return the bytes. A redaction is asked through its own operation.
 - The ban race: a ban and an event from the banned member that do not see each other. Rank decides it; the security argument is not proved.
-- Group keys between users: how a room key is wrapped to each member's devices.
 - Confirming that a contact's Prism ID is theirs.
-- Group calls, large rooms, abuse control, waking mobile devices.
+- Group calls and large rooms.
+- Abuse control beyond a report and a decline: nothing limits how often a person asks to join, and an open room has no limit on who joins.
+- Waking mobile devices. It needs the always-on member node of decisions 8 and 15, which is not built (`docs/PHASE2-PROPOSALS.md`, P5).
+- A member lowering their own power, and muting a member: `Comms.Rules` lets nobody change a member of equal power, themselves included, and has no way to silence one member.
+- A read marker per thread: there is one per room (decision 22).
 - Embedding kappa-registry's store in a browser, and BLAKE3 as its default.
 
 ## Status

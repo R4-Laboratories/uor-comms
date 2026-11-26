@@ -69,7 +69,7 @@ export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.
 export function webrtcTransport({
   rendezvous, signer, verdict, hash, store,
   RTCPeerConnectionClass = globalThis.RTCPeerConnection,
-  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, forward = false, admit = false, now = () => Date.now(),
+  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, presentFor = 60_000, forward = false, admit = false, now = () => Date.now(),
   random = (n) => crypto.getRandomValues(new Uint8Array(n)),
 }) {
   const self = hex(random(16));
@@ -103,6 +103,22 @@ export function webrtcTransport({
     typists.set(room, inRoom);
     for (const listener of typingListeners) listener({ room, identity, on });
   };
+  // Presence: never stored or ordered, and only by choice. A person is shown present while a device of theirs
+  // says so to people it shares a room with; a notice lasts `presentFor` unless renewed, so a device that
+  // goes away is no longer shown. Off until `presence(true)`.
+  const present = new Map(); // identity hex -> timer
+  const presenceListeners = new Set();
+  let showing = false;
+  let presenceTimer = null;
+  const heardPresent = (identity, on) => {
+    const was = present.has(identity);
+    clearTimeout(present.get(identity));
+    if (on) present.set(identity, setTimeout(() => heardPresent(identity, false), presentFor));
+    else present.delete(identity);
+    if (was !== on) for (const listener of presenceListeners) listener({ identity, on });
+  };
+  const sharesARoom = (peer) => Boolean(peer.identity) && engine.rooms().some((r) => mayShare(peer, r));
+  const tellPresence = (peer) => { if (sharesARoom(peer)) send(peer, { t: "presence", on: showing }); };
   const unhexId = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
 
   const reachListeners = new Set();
@@ -300,6 +316,7 @@ export function webrtcTransport({
       for (const r of engine.profiles?.records() ?? []) if (hex(r.identity) === hex(engine.identity) || sharesWith(peer, hex(r.identity))) sendProfile(peer, r);
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
+      if (showing) tellPresence(peer);
       // Notes (decision 37): each one this person may be handed, an asker's own ask included.
       for (const room of engine.notes?.rooms() ?? []) for (const n of await engine.notes.notesFor(room, identity)) sendNote(peer, n);
       return;
@@ -421,6 +438,7 @@ export function webrtcTransport({
       return;
     }
     // Only from a peer that may see the room, and for its own proven identity.
+    if (message.t === "presence" && sharesARoom(peer)) return heardPresent(peer.identity, message.on === true);
     if (message.t === "typing" && mayShare(peer, unb64(message.room))) typed(hex(unb64(message.room)), peer.identity, Boolean(message.on));
   }
 
@@ -637,6 +655,7 @@ export function webrtcTransport({
     stop() {
       stopped = true;
       clearInterval(timer);
+      clearInterval(presenceTimer);
       closeStream?.();
       closeStream = null;
       topics = new Set();
@@ -662,6 +681,21 @@ export function webrtcTransport({
     },
     /** Hears each change of connected or proven peers: then `reachability` may answer differently. */
     onReachability(listener) { reachListeners.add(listener); return () => reachListeners.delete(listener); },
+    /**
+     * Shows this person as present (`on`) to connected people they share a room with, or stops. It is their
+     * choice: nothing is said until it is turned on, and turning it off says so at once. Nothing is kept.
+     */
+    presence(on) {
+      showing = Boolean(on);
+      clearInterval(presenceTimer);
+      const tell = () => { for (const peer of peers.values()) tellPresence(peer); };
+      tell();
+      presenceTimer = showing ? setInterval(tell, Math.max(250, Math.floor(presentFor / 3))) : null;
+    },
+    /** The people (hex) who show themselves present now. Someone absent from it may be online and not showing it. */
+    presentNow: () => [...present.keys()],
+    /** Hears `{ identity, on }` (hex) when a person starts or stops being shown present. */
+    onPresence(listener) { presenceListeners.add(listener); return () => presenceListeners.delete(listener); },
     /** Tells the room's connected members this identity is typing (`on`) or stopped. Nothing is kept. */
     typing(room, on) {
       for (const peer of peers.values()) if (mayShare(peer, room)) send(peer, { t: "typing", room: b64(room), on: Boolean(on) });
