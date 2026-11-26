@@ -752,3 +752,33 @@ test("a file larger than one data channel message comes in pieces, with progress
   for (const side of [ana, bo]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
+
+test("two people who both reached the same person do not stay connected to each other", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate((n) => window.setup(n, [], false, false, { prism: true }), name) };
+  };
+  // No rooms: Ben and Cam each reach Ada, so both say hello on Ada's topic and hear each other there.
+  const [ada, ben, cam] = [await open("ada"), await open("ben"), await open("cam")];
+  for (const side of [ben, cam]) await side.tab.evaluate((h) => window.reachOnly(h), ada.info.identity);
+  await Promise.all([ada, ben, cam].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  for (const side of [ben, cam]) {
+    await ada.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), side.info.identity, { timeout: 30_000 });
+    await side.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), ada.info.identity, { timeout: 30_000 });
+  }
+  // Several rounds of hellos later, Ben and Cam still know only Ada.
+  await new Promise((r) => setTimeout(r, 3_000));
+  assert.deepEqual(await ben.tab.evaluate(() => window.peer.transport.peers()), [ada.info.identity]);
+  assert.deepEqual(await cam.tab.evaluate(() => window.peer.transport.peers()), [ada.info.identity]);
+  assert.deepEqual((await ada.tab.evaluate(() => window.peer.transport.peers())).sort(), [ben.info.identity, cam.info.identity].sort());
+  for (const side of [ada, ben, cam]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
