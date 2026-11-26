@@ -1,6 +1,6 @@
 # Proposals for the client's Phase 2
 
-Written 2026-11-26. Five gaps stand between the engine and Holo Messenger's Phase 2 that no one can build
+Written 2026-11-26. The owner adopted all six the same day; P1 and P4 are built (decisions 34 and 35), the rest are not. Five gaps stand between the engine and Holo Messenger's Phase 2 that no one can build
 until the owner rules: verifying a contact, spaces, asking to join, recovering room keys, and push. A
 sixth, reporting a message, falls out of the third. Everything here is a **proposal**. Nothing is in the
 model or the host, and `docs/DESIGN.md` is unchanged.
@@ -178,8 +178,13 @@ to the home screen.
 
 ## H. Not verified
 
-- Whether the frame lets a page see that another person's id was recovered (P1, point 3).
-- Whether `frame.workspaceKey()` survives a kit recovery on a fresh browser (P4).
+- Checked since, 2026-11-26. P1, point 3: the frame does not show a page a recovery in another person's
+  id. The host does see which devices sign for a person and which were removed, so the rule built is that a
+  verification ends when none of the devices from then is still theirs (decision 34).
+- Checked since, 2026-11-26. P4: `frame.workspaceKey()` is made per browser and does not follow a recovery
+  to a fresh browser. The id's private boundary key does (`sealPrivate`, `openPrivate`), but the frame gives
+  a page no way to seal with it. The engine side of P4 is built against a `vault` the page supplies
+  (decision 35); the real vault waits on the frame.
 - Whether any browser push service accepts a call from a web page (P5).
 - The item counts are the client's inventory as read on 2026-11-26; some items sit in two groups.
 - Nothing here was built or run.
