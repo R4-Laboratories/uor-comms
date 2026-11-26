@@ -112,6 +112,14 @@ export function prismSigner({ frame, verifySession, hash, store = null, now = ()
       heard.set(key, { at: now(), allowed });
       return allowed;
     },
+    /**
+     * The devices (hex) known to sign for a person and not heard removed: what a verification of them is
+     * recorded against and later checked against (host/verify.mjs). It asks nothing of the relay.
+     */
+    devicesOf(identityHex) {
+      return [...byDevice].filter(([device, address]) => !removed.has(device) && hex(sessions.get(address)?.who.identity ?? []) === identityHex)
+        .map(([device]) => device).sort();
+    },
     learnSession: learn,
     /** The session an event's signature names, as JSON text, so a peer passing the event on sends it first. */
     sessionFor(signature) {

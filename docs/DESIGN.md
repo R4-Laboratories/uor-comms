@@ -43,6 +43,7 @@ These were open in the map. Decisions 1 to 4 and 10 to 23 are the owner's instru
 | 31 | A person's profile is a signed record, not a room (amends decision 18): their name (at most 64 bytes of UTF-8, NFC) and the address of their picture, with a counter, signed by any of their Prism devices. The highest counter wins, ties going to the lower BLAKE3 of the record; it travels like receipts and is kept by everyone sharing a room with them. Profiles are public: the name and picture are readable by anyone the record reaches | ruled 2026-11-22 |
 | 32 | A person's own settings across their devices (notification level, mute, pins) go over the Prism frame's app channel (`frame.appChannel`), sealed to their Prism id, and are kept sealed with `frame.workspaceKey()`: the page's, not the engine's (amends decision 18's user-data room) | ruled 2026-11-22 |
 | 33 | Media in Phase 1: attachments of at most 25 MB each, sealed under the sender's key like message content | ruled 2026-11-22 |
+| 34 | Verifying a contact is comparing one code derived from both Prism ids (BLAKE3 over a label and the two ids, shown as 30 digits), or scanning the other's id. The verified mark is the verifier's private record, kept with their own data (decision 32), never a room event. It ends when none of the person's devices from the time of verifying is still theirs, which is what a recovery from a kit leaves. Sending only to verified people is the page's refusal, not an engine rule | ruled 2026-11-26 |
 
 ## Phases
 
@@ -150,7 +151,6 @@ An event has one byte form. Parents and authorities are each in ascending order 
 - The kernel says whether an event may be composed; it does not return the bytes. A redaction is asked through its own operation.
 - The ban race: a ban and an event from the banned member that do not see each other. Rank decides it; the security argument is not proved.
 - Group keys between users: how a room key is wrapped to each member's devices.
-- Confirming that a contact's Prism ID is theirs.
 - Group calls, large rooms, abuse control, waking mobile devices.
 - Embedding kappa-registry's store in a browser, and BLAKE3 as its default.
 
