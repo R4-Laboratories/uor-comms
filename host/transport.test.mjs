@@ -130,8 +130,17 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
+  // Its vault stands in for sealing to the person's own id: a key only this identity's pages derive.
+  const vaultKey = sealed ? await crypto.subtle.importKey("raw", hash(text("vault " + hex(identity))), "AES-GCM", false, ["encrypt", "decrypt"]) : null;
+  const vault = {
+    seal: async (bytes) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      return Uint8Array.from([...iv, ...new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, vaultKey, bytes))]);
+    },
+    open: async (bytes) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, vaultKey, bytes.subarray(12))),
+  };
   if (sealed) engine.keys = keyring({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device, seed: crypto.getRandomValues(new Uint8Array(32)),
-    recipients: async () => members.slice() });
+    recipients: async () => members.slice(), vault });
   transport.bind(engine);
   window.peer = { engine, transport, store, events, contents, marks, settings, room, hash, text, hex, unhex, book };
   window.markRead = async (address) => {
@@ -586,6 +595,18 @@ test("sealed with Prism ID: a key wrapped to a member is relayed to it by a memb
     if (!opened) await new Promise((r) => setTimeout(r, 250));
   }
   assert.equal(opened, "only for members");
+  // Copies (decision 35): Cy's own copy of its key, and Ana's copy of the same key, each reach the other
+  // through Bo, who keeps both to pass on and opens neither.
+  const copyOwners = (side) => side.tab.evaluate(() => window.peer.engine.keys.copiesOf(window.peer.room).map((c) => window.peer.hex(c.owner)).sort());
+  const all = [ana.info.identity, bo.info.identity, cy.info.identity].sort();
+  for (const side of [ana, bo, cy]) {
+    let owners = [];
+    for (const until = Date.now() + 15_000; owners.length < 3 && Date.now() < until;) {
+      owners = await copyOwners(side);
+      if (owners.length < 3) await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.deepEqual(owners, all);
+  }
   for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });

@@ -308,6 +308,12 @@ export function webrtcTransport({
       await peer.judging; // a record that became someone's latest is passed on by the book's listener
       return;
     }
+    if (message.t === "copy") {
+      await peer.judging;
+      peer.judging = engine.keys?.receiveCopy?.(copyFromWire(message));
+      await peer.judging; // a copy that was new here is passed on by the keyring's listener
+      return;
+    }
     if (message.t === "kem" || message.t === "wrap") {
       await peer.judging;
       const record = message.t === "kem" ? kemFromWire(message) : null;
@@ -471,6 +477,17 @@ export function webrtcTransport({
     sendSession(peer, r.signature);
     send(peer, kemToWire(r));
   };
+  // A person's own copies of keys (decision 35): signed by a device of theirs, kept and passed on by members.
+  const COPY_BYTES = ["room", "id", "sender", "device", "owner", "by", "sealed", "signature"];
+  const copyToWire = (c) => ({ t: "copy", epoch: c.epoch, ...Object.fromEntries(COPY_BYTES.map((k) => [k, b64(c[k])])) });
+  const copyFromWire = (m) => ({ epoch: Number(m.epoch), ...Object.fromEntries(COPY_BYTES.map((k) => [k, unb64(m[k])])) });
+  const sendCopy = (peer, c) => {
+    const key = "copy " + hex(c.id) + hex(c.owner);
+    if (peer.sessions.has(key) || !mayShare(peer, c.room)) return;
+    peer.sessions.add(key);
+    sendSession(peer, c.signature);
+    send(peer, copyToWire(c));
+  };
   const sendWrap = (peer, w) => {
     const key = "wrap " + hex(w.id) + hex(w.to);
     if (peer.sessions.has(key) || !mayShare(peer, w.room)) return;
@@ -524,6 +541,7 @@ export function webrtcTransport({
     // Markers are not stored by peers that did not see them: each meeting offers every one held.
     for (const receipt of engine.receipts?.(room) ?? []) (sendSession(peer, receipt.signature), send(peer, toWire(receipt)));
     for (const w of engine.keys?.wrapsOf(room) ?? []) sendWrap(peer, w);
+    for (const c of engine.keys?.copiesOf?.(room) ?? []) sendCopy(peer, c);
   }
 
   function refreshTopics() {
@@ -563,6 +581,7 @@ export function webrtcTransport({
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
       engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
+      engine.keys?.onCopy?.((c) => { for (const peer of peers.values()) sendCopy(peer, c); });
       engine.profiles?.onProfile((r) => {
         const own = hex(r.identity) === hex(engine.identity);
         for (const peer of peers.values()) if (peer.identity && (own || sharesWith(peer, hex(r.identity)))) sendProfile(peer, r);

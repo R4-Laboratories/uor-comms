@@ -43,6 +43,7 @@ These were open in the map. Decisions 1 to 4 and 10 to 23 are the owner's instru
 | 31 | A person's profile is a signed record, not a room (amends decision 18): their name (at most 64 bytes of UTF-8, NFC) and the address of their picture, with a counter, signed by any of their Prism devices. The highest counter wins, ties going to the lower BLAKE3 of the record; it travels like receipts and is kept by everyone sharing a room with them. Profiles are public: the name and picture are readable by anyone the record reaches | ruled 2026-11-22 |
 | 32 | A person's own settings across their devices (notification level, mute, pins) go over the Prism frame's app channel (`frame.appChannel`), sealed to their Prism id, and are kept sealed with `frame.workspaceKey()`: the page's, not the engine's (amends decision 18's user-data room) | ruled 2026-11-22 |
 | 33 | Media in Phase 1: attachments of at most 25 MB each, sealed under the sender's key like message content | ruled 2026-11-22 |
+| 35 | A person keeps their own copy of every room key they hold, sealed to their own Prism id and signed by the device that made it. The room's members keep the copies and pass them on, as they do wraps (decision 29); a copy is kept only for a person the kernel says holds its epoch. A new or recovered device of the person opens their copies, so its history does not wait for each sender to return. Whoever recovers an id therefore reads its history | ruled 2026-11-26 |
 
 ## Phases
 
