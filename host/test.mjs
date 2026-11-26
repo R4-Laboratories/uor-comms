@@ -802,6 +802,10 @@ test("rows: an emote, a contact card and a location are listed with their kind; 
     assert.deepEqual(thread.messages.map((m) => [hex(m.address), m.text, hex(m.thread), m.replyTo]),
       [[hex(first), "yes", hex(root), null], [hex(second), "when?", hex(root), null]]);
     assert.equal(thread.messages[1].edited !== null, true);
+    // A thread message and an emote have versions, as a message does; a contact card does not.
+    assert.deepEqual((await side.engine.versions(room, second)).map((v) => v.text), ["whne?", "when?"]);
+    assert.deepEqual((await side.engine.versions(room, wave)).map((v) => v.text), ["waves"]);
+    await assert.rejects(side.engine.versions(room, card), { reason: "unknown event" });
     assert.deepEqual(thread.messages[1].reactions, { "+1": [hex(ben.identity)] });
     assert.deepEqual([thread.hasMore, thread.missing], [false, 0]);
     const page = await side.engine.messages(room, { thread: root, limit: 1 });
