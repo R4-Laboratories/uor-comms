@@ -75,6 +75,8 @@ export function webrtcTransport({
   const self = hex(random(16));
   const peers = new Map(); // session id -> peer
   let topics = new Set(); // topic names heard now
+  let ownTopics = new Set(); // this identity's own topics, this hour and the last
+  const strangers = new Map(); // session id -> until when its hellos go unanswered: proven, but no one this device knows
   let closeStream = null;
   const pending = new Map(); // request id -> resolve
   const parts = new Map(); // message id -> received parts
@@ -222,8 +224,8 @@ export function webrtcTransport({
     });
   }
 
-  function peerFor(from, pc) {
-    const peer = { id: from, pc, channel: null, identity: null, nonce: random(32), sent: new Set(), sessions: new Set(), early: [], offered: new Set(), previewing: new Map(), holding: new Set() };
+  function peerFor(from, pc, topic) {
+    const peer = { id: from, pc, topic, channel: null, identity: null, nonce: random(32), sent: new Set(), sessions: new Set(), early: [], offered: new Set(), previewing: new Map(), holding: new Set() };
     peers.set(from, peer);
     pc.addEventListener("connectionstatechange", () => {
       if (["failed", "closed", "disconnected"].includes(pc.connectionState)) drop(from);
@@ -243,11 +245,14 @@ export function webrtcTransport({
     channel.onclose = () => drop(peer.id);
   }
 
+  const STRANGER_FOR = 60_000; // asked again after a minute, in case a room has come to be shared. Not a model rule.
+  const stranger = (from) => (strangers.get(from) ?? 0) > now();
+
   async function hello(topic, from) {
-    if (peers.has(from)) return;
+    if (peers.has(from) || stranger(from)) return;
     if (self < from) return publish(topic, { t: "hello", from: self }); // the larger id offers
     const pc = new RTCPeerConnectionClass({ iceServers });
-    const peer = peerFor(from, pc);
+    const peer = peerFor(from, pc, topic);
     useChannel(peer, pc.createDataChannel("uor-comms"));
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
@@ -255,9 +260,9 @@ export function webrtcTransport({
   }
 
   async function answer(topic, from, sdp) {
-    if (peers.has(from)) return;
+    if (peers.has(from) || stranger(from)) return;
     const pc = new RTCPeerConnectionClass({ iceServers });
-    const peer = peerFor(from, pc);
+    const peer = peerFor(from, pc, topic);
     pc.ondatachannel = (e) => useChannel(peer, e.channel);
     await pc.setRemoteDescription({ type: "offer", sdp });
     await pc.setLocalDescription(await pc.createAnswer());
@@ -292,7 +297,14 @@ export function webrtcTransport({
       const proven = (await signer.verify(concat(PROOF, peer.nonce), unb64(message.signature), identity, device))
         && (await verdict(identity, device));
       if (!proven) return drop(peer.id);
-      peer.identity = hex(identity);
+      // Kept only if this device has a reason to know them: a room in common, a person it reached, one of
+      // its own devices, or someone who came to its own identity topic. Two people who reached the same
+      // person meet on that person's topic, and would otherwise learn each other's ids and addresses.
+      const who = hex(identity);
+      const known = who === hex(engine.identity) || reached.has(who) || ownTopics.has(peer.topic)
+        || engine.rooms().some((r) => engine.members(r).some((m) => m.member === who && SHARED.has(m.status)));
+      if (!known) { strangers.set(peer.id, now() + STRANGER_FOR); return drop(peer.id); }
+      peer.identity = who;
       setStatus();
       // What arrived before this side had checked the proof is handled now, in order.
       if (engine.keys) sendKem(peer, await engine.keys.record());
@@ -550,6 +562,7 @@ export function webrtcTransport({
       for (const m of engine.members(room)) if (SHARED.has(m.status)) ids.push(["identity", Uint8Array.from(m.member.match(/../g).map((x) => parseInt(x, 16)))]);
     }
     const current = new Set();
+    ownTopics = new Set([hour, hour - 1].map((h) => topicFor(hash, "identity", engine.identity, h)));
     for (const [kind, id] of ids) {
       current.add(topicFor(hash, kind, id, hour));
       for (const h of [hour, hour - 1]) wanted.add(topicFor(hash, kind, id, h));
