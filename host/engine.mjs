@@ -72,7 +72,7 @@ const receiptBytes = (room, reader, address) => {
   return out;
 };
 
-export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null, profiles = null }) {
+export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null, profiles = null, notes = null }) {
   const rooms = new Map();
   const orphans = new Map();
   const listeners = new Set();
@@ -104,6 +104,15 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
   }
   // With `keys`, a keyring made for this engine (host/keys.mjs): message content is sealed (decision 28).
   const ring = keys ? keys(holders) : null;
+  // With `notes`, a note book made for this engine (host/notes.mjs, decision 37): asks to join and reports.
+  // It judges each note against the room as this device sees it, which is this answer.
+  async function noteStanding(roomId) {
+    const room = rooms.get(hex(roomId));
+    if (!room) return null;
+    return { asking: (await valueOf(room.state, SETTING.open)) === 2, invite: await valueOf(room.state, requiredKey(ACTION.invite)),
+      redact: await valueOf(room.state, SETTING.redact), members: room.state };
+  }
+  const book = notes ? notes(noteStanding) : null;
 
   // The kernel's defaults, asked once (`Comms.Settings::defaultOf`, operation 23).
   let defaults = null;
@@ -426,6 +435,10 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     } else if (setting === "open" || setting === "history" || setting === "space") {
       key = SETTING[setting];
       granted = value ? 1 : 0;
+    } else if (setting === "asking") {
+      // The third value of who may join: nobody joins without an invitation, and anyone holding the link may ask for one.
+      key = SETTING.open;
+      granted = value ? 2 : 0;
     } else if (setting === "joinFrom") {
       // A room's address, not content: nothing is stored, and null clears it.
       key = SETTING.joinFrom;
@@ -570,7 +583,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const settings = await api.state(roomId);
       const name = settings.name && !onlyRedacted(settings.name) ? await store.get(settings.name) : null;
       const members = [...room.state.values()].filter((m) => m.status === 2).length;
-      return { name, picture: settings.picture, members, open: settings.open, space: settings.space };
+      return { name, picture: settings.picture, members, open: settings.open, asking: settings.asking, space: settings.space };
     },
     async state(roomId) {
       const room = rooms.get(hex(roomId));
@@ -582,7 +595,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const power = {};
       for (const [name, key] of Object.entries(POWER_KEYS)) power[name] = await valueOf(room.state, key);
       return { name: content(SETTING.name), description: content(SETTING.description), picture: content(SETTING.picture),
-        open: (await valueOf(room.state, SETTING.open)) === 1, history: (await valueOf(room.state, SETTING.history)) === 1,
+        open: (await valueOf(room.state, SETTING.open)) === 1, asking: (await valueOf(room.state, SETTING.open)) === 2,
+        history: (await valueOf(room.state, SETTING.history)) === 1,
         space: (await valueOf(room.state, SETTING.space)) === 1, joinFrom: content(SETTING.joinFrom),
         power, direct: Boolean(room.direct) };
     },
@@ -826,6 +840,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     keys: ring,
     /** The profile book (host/profiles.mjs), or null: names and pictures, passed on by the transport. */
     profiles,
+    /** The note book (host/notes.mjs), or null: asks to join and reports, passed on by the transport. */
+    notes: book,
     holders,
     /** Whether a room's messages are sealed here, and the epoch this device sees: a page says so only when true. */
     encryption(roomId) {

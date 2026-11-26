@@ -50,6 +50,8 @@ jobs:
         run: node --test host/prism.test.mjs
       - name: Sealing - the vendored X-Wing matches its lock and a known answer, keys reach only an epoch's holders
         run: node --test host/seal.test.mjs host/keys.test.mjs host/profiles.test.mjs
+      - name: Notes to moderators - who may ask, decline, report and close, and who is handed a report
+        run: node --test host/notes.test.mjs
       - name: Prism ids - the pinned stitch copy matches its lock, every session check refuses, and two apps share one id
         run: npm run test:identity
       - name: Build the canonical frame every Prism app loads

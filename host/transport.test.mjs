@@ -22,6 +22,7 @@ import { deviceBook, newDeviceKey } from "/host/trust.mjs";
 import { blake3 } from "/try/vendor/prism-code/src/blake3.mjs";
 import { prismSigner } from "/host/prism.mjs";
 import { keyring } from "/host/keys.mjs";
+import { noteBook } from "/host/notes.mjs";
 import { verifySession } from "/frame/panels.mjs";
 import * as Prism from "/identity/prism-id.mjs";
 const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).split("+").join("-").split("/").join("_").split("=").join("");
@@ -41,8 +42,9 @@ async function frameFor(id) {
 const hash = (b) => blake3(b);
 const text = (t) => new TextEncoder().encode(t);
 window.asked = [];
+window.powers = {};
 window.admits = [];
-window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false, sealed = false, admit = false } = {}) => {
+window.setup = async (name, other, holds = true, lossy = false, { refuse = [], forward = false, checkKeys = false, open = false, prism = false, sealed = false, admit = false, notes = false } = {}) => {
   // With prism, the signer is Prism ID's (host/prism.mjs) and the identity a new Prism id; others are listed by window.list.
   const frame = prism ? await frameFor(await Prism.createPrism()) : null;
   const signed = frame ? await prismSigner({ frame, verifySession, hash }).ready() : null;
@@ -137,6 +139,12 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
   if (sealed) engine.keys = keyring({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device, seed: crypto.getRandomValues(new Uint8Array(32)),
     recipients: async () => members.slice() });
+  // Notes to moderators: a book over this page's own view of the room. The page sets settings.asking and, in
+  // window.powers, the power of whoever has some; the book's rules are tested in host/notes.test.mjs.
+  if (notes) engine.notes = noteBook({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device,
+    standing: async (r) => (held && hex(r) === hex(room)
+      ? { asking: settings.asking === true, invite: 50, redact: 50, members: new Map(members.map((m) => [m, { status: 2, power: window.powers[m] ?? 0 }])) }
+      : null) });
   transport.bind(engine);
   window.peer = { engine, transport, store, events, contents, marks, settings, room, hash, text, hex, unhex, book };
   window.markRead = async (address) => {
@@ -514,6 +522,63 @@ test("a peer asked to let a space member in answers only with its person's conse
   assert.equal(await ask(), false);
   assert.equal(await lea.tab.evaluate(() => window.asked.length), 2);
   for (const side of [lea, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("notes: an ask from outside reaches the room's members, and a report reaches only the member who may redact", async (t) => {
+  const { url, close } = await serve();
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other, holds) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o, h]) => window.setup(n, o, h, false, { notes: true, prism: true }), [name, other, holds]) };
+  };
+  // Lea, Max and Ned share the room; Lea alone may redact and invite. Zed holds no room and knows only who Max is.
+  // With Prism ID, as a page runs: a session checks itself, so Lea and Ned can check an ask from Zed, whom
+  // they never met. With the device book a member checks only people whose key reached it.
+  const lea = await open("lea", [], true);
+  const max = await open("max", [], true);
+  const ned = await open("ned", [], true);
+  const zed = await open("zed", [], false);
+  const inside = [lea, max, ned];
+  for (const side of inside) for (const other of inside) await side.tab.evaluate((h) => window.list(h), other.info.identity);
+  for (const side of inside) await side.tab.evaluate((l) => { window.powers[l] = 100; window.peer.settings.asking = true; }, lea.info.identity);
+  await Promise.all([lea, max, ned, zed].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  await zed.tab.evaluate((m) => window.peer.transport.reach(window.peer.unhex(m)), max.info.identity);
+  const meets = (a, b) => a.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), b.info.identity, { timeout: 30_000 });
+  for (const a of inside) for (const b of inside) if (a !== b) await meets(a, b);
+  await meets(zed, max);
+  await meets(max, zed);
+  const room = await lea.tab.evaluate(() => Array.from(window.peer.room));
+  // Polled with evaluate: the book's lists are async.
+  const until = async (read, want) => {
+    let got;
+    for (const end = Date.now() + 15_000; Date.now() < end;) {
+      got = await read();
+      if (JSON.stringify(got) === JSON.stringify(want)) return got;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return got;
+  };
+  const asks = (side) => side.tab.evaluate(async (r) => (await window.peer.engine.notes.asks(Uint8Array.from(r))).map((a) => a.text), room);
+  const reports = (side) => side.tab.evaluate((r) => window.peer.engine.notes.reports(Uint8Array.from(r)).map((x) => x.text), room);
+  // Zed asks: Max, who met him, receives it and passes it on to Lea and Ned.
+  await zed.tab.evaluate((r) => window.peer.engine.notes.ask(Uint8Array.from(r), "may I join?"), room);
+  for (const side of inside) assert.deepEqual(await until(() => asks(side), ["may I join?"]), ["may I join?"]);
+  // Lea declines: the ask goes from every member's list.
+  await lea.tab.evaluate(([r, z]) => window.peer.engine.notes.decline(Uint8Array.from(r), window.peer.unhex(z)), [room, zed.info.identity]);
+  for (const side of inside) assert.deepEqual(await until(() => asks(side), []), []);
+  // Max reports an event: it reaches Lea, and Ned, connected to both, is never handed it.
+  await max.tab.evaluate((r) => window.peer.engine.notes.report(Uint8Array.from(r), window.peer.hash(window.peer.text("an event")), "spam"), room);
+  assert.deepEqual(await until(() => reports(lea), ["spam"]), ["spam"]);
+  await ned.tab.waitForTimeout(2_000);
+  assert.deepEqual(await reports(ned), []);
+  for (const side of [lea, max, ned, zed]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
 

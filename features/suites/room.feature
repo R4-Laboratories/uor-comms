@@ -375,7 +375,7 @@ definition{
     And aSleepingNodeNeverHoldsMail in Comms/ReachProofs.lex.tex states ((Comms.Reach::mayHoldMail holderStatus ownedByMember 0 isPhone) = false)
 
   @RK-18 @build
-  Scenario: Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only or open, history is shared with members who join later or is not, a room is a space or is not, and the space whose members may join is named by address; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50
+  Scenario: Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only, open or by asking, history is shared with members who join later or is not, a room is a space or is not, and the space whose members may join is named by address; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50
     Given the settings rule in app/src/Comms/Settings.lex.tex
     When the Lean kernel checks the theorems of SettingsProofs during prismpm verify
     Then mayChange in Comms/Settings.lex.tex contains body: ((senderStatus =? 2) && ((settingsPower <=? senderPower) && ((known key) && ((valueFits key value contentZero senderPower) && ((isDirect =? 0) || (key <=? 2))))))
@@ -383,9 +383,9 @@ definition{
     And belowTheSettingsPowerNothingChanges in Comms/SettingsProofs.lex.tex states (((senderPower <? settingsPower) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)) = false)
     And aDirectRoomChangesOnlyItsNameDescriptionAndPicture in Comms/SettingsProofs.lex.tex states (((not (isDirect =? 0)) && ((2 <? key) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false)
     And noPowerSetAboveYourOwn in Comms/SettingsProofs.lex.tex states (((4 <=? key) && ((not ((key =? 6) || (key =? 7))) && ((senderPower <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)))) = false)
-    And whoMayJoinIsZeroOrOne in Comms/SettingsProofs.lex.tex states (((key =? 3) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false)
+    And whoMayJoinIsZeroOneOrTwo in Comms/SettingsProofs.lex.tex states (((key =? 3) && ((2 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false)
     And known in Comms/Settings.lex.tex contains body: ((key <=? 8) || ((12 <=? key) && (key <=? 17)))
-    And valueFits in Comms/Settings.lex.tex contains body: ((((key <=? 2) || (key =? 8)) && (value =? 0)) || (((2 <? key) && (not (key =? 8))) && ((contentZero =? 1) && ((((key =? 3) || ((key =? 6) || (key =? 7))) && (value <=? 1)) || ((not ((key =? 3) || ((key =? 6) || (key =? 7)))) && (value <=? senderPower))))))
+    And valueFits in Comms/Settings.lex.tex contains body: ((((key <=? 2) || (key =? 8)) && (value =? 0)) || (((2 <? key) && (not (key =? 8))) && ((contentZero =? 1) && ((((key =? 3) && (value <=? 2)) || (((key =? 6) || (key =? 7)) && (value <=? 1))) || ((not ((key =? 3) || ((key =? 6) || (key =? 7)))) && (value <=? senderPower))))))
     And sharingHistoryIsZeroOrOne in Comms/SettingsProofs.lex.tex states (((key =? 6) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false)
     And aRoomSharesNoHistoryByDefault in Comms/SettingsProofs.lex.tex states ((Comms.Settings::defaultOf 6) = 0)
     And beingASpaceIsZeroOrOne in Comms/SettingsProofs.lex.tex states (((key =? 7) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false)

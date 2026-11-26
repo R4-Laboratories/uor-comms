@@ -78,7 +78,7 @@ theorem{
 }
 
 theorem{
-  name: whoMayJoinIsZeroOrOne,
+  name: whoMayJoinIsZeroOneOrTwo,
   parameters: [
     key : Nat,
     value : Nat,
@@ -88,7 +88,7 @@ theorem{
     settingsPower : Nat,
     isDirect : Nat
   ],
-  statement: (((key =? 3) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  statement: (((key =? 3) && ((2 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
   proof: linear_arithmetic{
     definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
   },

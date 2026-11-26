@@ -18,6 +18,7 @@ This folder is the one place in the repository where non-Prism code may grow (`a
 | `keys.mjs`, `seal.mjs` | Sealing (decisions 27 to 30): X-Wing records per device, a secret per sender and epoch wrapped to the epoch's holders, content sealed before it is addressed |
 | `profiles.mjs` | Profiles (decision 31): a person's name and picture as a record signed by one of their devices; the highest counter wins, ties to the lower BLAKE3; passed on to everyone who shares a room with them, and the picture served to proven peers |
 | `trust.mjs` | Which device key belongs to which person, for pages without Prism ID and for the tests: invite links carry a key and a one-time token, and a trusted device vouches for its person's new ones |
+| `notes.mjs` | Notes to a room's moderators (decision 37): asks to join and reports, signed by their sender's device, with who may write and hold each |
 | `transport.mjs` | WebRTC data channels between browsers, with ntfy.sh carrying only the setup on hourly BLAKE3-derived topics; peers prove their identity before any event moves |
 | `publish.mjs` | Publishes these modules and the holo on the site under `engine/<version>/`, named by their BLAKE3 |
 | `test.mjs` | Two or three peers in one process against the real holo |
@@ -83,6 +84,27 @@ A device's address is the BLAKE3 of its raw P-256 public key (65 bytes, uncompre
 4. **An introduction** (decision 20). When two proven peers share a room, each passes on the keys it knows of that room's other invited or joined members. A key is accepted only from a peer that is a joined member of that room, only for a person the room lists (or, in an open room, anyone: a link joiner is vouched for before its join arrives, and an introduction is recorded before any event that peer sends after it), and its device is its own BLAKE3. So in a group you trust whoever let you in to vouch for who else is there. A peer sends introductions when it first offers a room, and again to every peer that may see the room whenever an admitted event changes its members. An introduction that names a room this device does not hold yet, or a sender or person it does not list yet, is kept (at most 200, oldest dropped first) and judged by the same rule after each admission in that room, so a person invited while everyone is connected is introduced without a reconnect.
 
 Nothing else adds a key: a peer that knows someone's identity but holds no link, and shares no room with anyone you trust, is refused. `book.onLearn` hears each device learned; `saved` and `save` keep the book across reloads.
+
+## Asking to join, and reporting
+
+With `notes` (`open({ ..., notes: (standing) => noteBook({ hash, signer, verdict, identity, device, standing, saved, save }) })`,
+host/notes.mjs), `engine.notes` is the book and the transport carries its notes.
+
+- A room takes asks once `changeSetting(room, "asking", true)`: `state(room).asking`, and `asking` in its preview. It is
+  not open: joining still needs an invitation. Setting `open` or clearing `asking` ends it.
+- A person holding the link calls `engine.notes.ask(room, text)` (at most 200 bytes). Their device offers it to every
+  peer it proves itself to; one that holds the room keeps it, and members pass it on to members.
+  `engine.notes.asks(room)` lists `{ id, from, at, text }`, oldest first, for people who are still not members.
+- A member who may invite answers with `engine.invite(room, from)`, or with `engine.notes.decline(room, from)`, which
+  ends the ask for everyone it reaches. A later ask is a new one; a person has one ask per room, the newest.
+- A joined member reports with `engine.notes.report(room, event, text)` (at most 500 bytes). It is handed only to
+  devices of members with the room's power to redact, who pass it among themselves; `engine.notes.reports(room)`
+  lists `{ id, from, about, at, text }`. They act with `redact`, `kick` or `ban`, then `engine.notes.close(room, id)`.
+- A note is never an event: it is not in `timeline`, the order or the proofs. `onNote` hears each one kept.
+- Limits. A reporter is not told that their report was closed. A report waits on the reporter's device until it
+  meets a moderator's. Anyone holding the link may ask; one ask per person is held, and a decline does not stop
+  the next. The moderators learn who reported. With Prism ID a member checks an ask from a person it never met, since a
+  session checks itself; with the device book (`trust.mjs`) only a member whose device met the asker can.
 
 ## Sending, and what is sent
 

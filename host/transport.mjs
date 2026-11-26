@@ -300,10 +300,18 @@ export function webrtcTransport({
       for (const r of engine.profiles?.records() ?? []) if (hex(r.identity) === hex(engine.identity) || sharesWith(peer, hex(r.identity))) sendProfile(peer, r);
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
+      // Notes (decision 37): each one this person may be handed, an asker's own ask included.
+      for (const room of engine.notes?.rooms() ?? []) for (const n of await engine.notes.notesFor(room, identity)) sendNote(peer, n);
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
     // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "note") {
+      await peer.judging;
+      peer.judging = engine.notes?.receive(noteFromWire(message));
+      await peer.judging; // a note that was new here is passed on by the book's listener
+      return;
+    }
     if (message.t === "profile") {
       await peer.judging;
       const record = profileFromWire(message);
@@ -386,7 +394,7 @@ export function webrtcTransport({
       const seen = engine.rooms().some((r) => hex(r) === hex(room)) ? await engine.preview?.(room) : null;
       if (seen) peer.previewing.set(hex(room), seen.picture);
       return send(peer, { t: "previewed", id: message.id, preview: seen && { name: seen.name ? b64(seen.name) : null,
-        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open, space: Boolean(seen.space) } });
+        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open, asking: Boolean(seen.asking), space: Boolean(seen.space) } });
     }
     if (message.t === "previewed") return pending.get(message.id)?.(message.preview);
     // Asking to be let into a room as a member of the space it names: the engine decides and invites.
@@ -491,6 +499,18 @@ export function webrtcTransport({
     send(peer, wrapToWire(w));
   };
 
+  // Notes to a room's moderators (host/notes.mjs, decision 37): signed by their sender's device. The book says
+  // who may be handed which, so a report goes only to a member with the power to redact.
+  const NOTE_BYTES = ["room", "from", "device", "about", "signature"];
+  const noteToWire = (n) => ({ t: "note", kind: n.kind, at: n.at, text: n.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, b64(n[k])])) });
+  const noteFromWire = (m) => ({ kind: Number(m.kind), at: Number(m.at), text: m.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, unb64(m[k])])) });
+  const sendNote = (peer, n) => {
+    const key = "note " + hex(n.signature);
+    if (peer.sessions.has(key)) return;
+    peer.sessions.add(key);
+    sendSession(peer, n.signature);
+    send(peer, noteToWire(n));
+  };
   // Profiles (host/profiles.mjs, decision 31): public, signed by a device of the person, passed on like records.
   const profileToWire = (r) => ({ t: "profile", identity: b64(r.identity), device: b64(r.device), counter: r.counter, name: r.name,
     picture: r.picture ? b64(r.picture) : null, signature: b64(r.signature) });
@@ -575,6 +595,11 @@ export function webrtcTransport({
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
       engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
+      engine.notes?.onNote(async (n) => {
+        for (const peer of peers.values()) {
+          if (peer.identity && (await engine.notes.notesFor(n.room, unhexId(peer.identity))).includes(n)) sendNote(peer, n);
+        }
+      });
       engine.profiles?.onProfile((r) => {
         const own = hex(r.identity) === hex(engine.identity);
         for (const peer of peers.values()) if (peer.identity && (own || sharesWith(peer, hex(r.identity)))) sendProfile(peer, r);
@@ -669,7 +694,7 @@ export function webrtcTransport({
           const id = hex(random(8));
           ids.push(id);
           pending.set(id, (p) => {
-            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open, space: p.space === true }); }
+            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open, asking: p.asking === true, space: p.space === true }); }
             else if (--open === 0) { clearTimeout(timeout); finish(null); }
           });
           send(peer, { t: "preview", id, room: b64(room) });

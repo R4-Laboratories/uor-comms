@@ -11,6 +11,7 @@ import { open } from "./engine.mjs";
 import { ACTION, decode, encode, hex } from "./event.mjs";
 import { kernel as kernelOver } from "./kernel.mjs";
 import { keyring } from "./keys.mjs";
+import { NOTE, noteBook } from "./notes.mjs";
 import { memoryStore } from "./store.mjs";
 
 const holo = process.env.HOLO;
@@ -47,6 +48,8 @@ async function peer(name, wire, { sealed = false } = {}) {
       receipt: async (r) => { for (const other of wire.peers) if (other !== engine) await other.receiveReceipt(r); },
     },
   };
+  // Notes to moderators: a book over the engine's own view of each room.
+  options.notes = (standing) => noteBook({ hash, signer: options.signer, verdict: options.verdict, identity, device, standing });
   // Sealed: a keyring over the engine's holders; its wraps reach every other peer at once.
   if (sealed) {
     options.keys = (holders) => {
@@ -1024,6 +1027,51 @@ test("a member of the space a room names is let in by an invitation from a membe
   assert.equal(await ada.engine.admitFromSpace(hash(text("no room")), ben.identity), false);
 });
 
+test("asking to join: a room that takes asks lets nobody in without an invitation; an ask is answered by one, or declined; a report reaches only who may redact", async () => {
+  const wire = direct();
+  const [ada, ben, zed] = [await peer("ada", wire), await peer("ben", wire), await peer("zed", wire)];
+  const room = await ada.engine.createRoom();
+  await ada.engine.invite(room, ben.identity);
+  await ben.engine.join(room);
+  const hand = async (from, to) => { for (const n of await from.engine.notes.notesFor(room, to.identity)) await to.engine.notes.receive(n); };
+  // Not asking yet: Zed's device holds the room (this wire hands every event to every peer) and knows it.
+  await assert.rejects(zed.engine.notes.ask(room, "hello"), { reason: "not allowed" });
+  await ada.engine.changeSetting(room, "asking", true);
+  await zed.engine.notes.ask(room, "hello");
+  const state = await ada.engine.state(room);
+  assert.deepEqual([state.asking, state.open], [true, false]);
+  assert.equal((await ada.engine.preview(room)).asking, true);
+  // Asking is not open: holding the room's events, Zed still cannot join without an invitation.
+  await assert.rejects(zed.engine.join(room), { reason: "closed" });
+  // The ask reaches Ben, who passes it to Ada. Declining takes the power to invite: by default every member
+  // has it, and here the room keeps it for power 50, so Ben does not.
+  await ada.engine.changeSetting(room, "power.invite", 50);
+  await hand(zed, ben);
+  await hand(ben, ada);
+  assert.deepEqual((await ada.engine.notes.asks(room)).map((a) => [hex(a.from), a.text]), [[hex(zed.identity), "hello"]]);
+  await assert.rejects(ben.engine.notes.decline(room, zed.identity), { reason: "not allowed" });
+  await ada.engine.invite(room, zed.identity);
+  assert.deepEqual(await ada.engine.notes.asks(room), []); // invited: no longer waiting
+  await zed.engine.join(room);
+  // A report by Ben reaches Ada, who may redact, and is not handed to Zed, who may not.
+  const said = await zed.engine.send(room, message("something rude"));
+  const report = await ben.engine.notes.report(room, said, "rude");
+  assert.deepEqual((await ben.engine.notes.notesFor(room, zed.identity)).filter((n) => n.kind === NOTE.report), []);
+  await hand(ben, zed);
+  assert.deepEqual(zed.engine.notes.reports(room), []);
+  await hand(ben, ada);
+  assert.deepEqual(ada.engine.notes.reports(room).map((r) => [hex(r.about), r.text]), [[hex(said), "rude"]]);
+  // Acting on it is an ordinary redaction; closing it is the moderator's note.
+  await ada.engine.redact(room, said);
+  await ada.engine.notes.close(room, report);
+  assert.deepEqual(ada.engine.notes.reports(room), []);
+  // Back to invited only, and to open: asking is neither.
+  await ada.engine.changeSetting(room, "asking", false);
+  assert.deepEqual([(await ada.engine.state(room)).asking, (await ada.engine.state(room)).open], [false, false]);
+  await ada.engine.changeSetting(room, "open", true);
+  assert.deepEqual([(await ada.engine.state(room)).asking, (await ada.engine.state(room)).open], [false, true]);
+});
+
 test("a device forwards for a member only with consent, as a joined member, and only without a direct path", async () => {
   const wire = direct();
   const ada = await peer("ada", wire);
@@ -1095,7 +1143,7 @@ test("a room's preview is its name, picture, number of joined members and whethe
   const ben = await peer("ben", wire);
   const room = await ada.engine.createRoom();
   await ada.engine.invite(room, ben.identity);
-  assert.deepEqual(await ada.engine.preview(room), { name: null, picture: null, members: 1, open: false, space: false });
+  assert.deepEqual(await ada.engine.preview(room), { name: null, picture: null, members: 1, open: false, asking: false, space: false });
   await ben.engine.join(room);
   await ada.engine.changeSetting(room, "name", text("the club"));
   await ada.engine.changeSetting(room, "picture", text("a picture"));
