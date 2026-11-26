@@ -3,9 +3,14 @@
 // (`Comms.Content::valid`, operation 0d), on these exact bytes.
 //
 // Layout, every number big-endian:
-//   version 1 byte (1) | kind 1 byte (1 message, 2 edit, 3 reaction) | sent 8 bytes (ms since 1970)
+//   version 1 byte (1) | kind 1 byte (1 message, 2 edit, 3 reaction, 4 emote, 5 thread message,
+//   6 contact card, 7 location, 8 pin, 9 unpin) | sent 8 bytes (ms since 1970)
 //   relates 1 byte (0 or 1) | the related event's address, 32 bytes, only when relates is 1
 //   kind 3:      key length 1 byte (1 to 32) | key bytes
+//   kind 8 or 9: nothing more: a pin and an unpin name their message and say nothing else
+//   kinds 1, 2 and 4 to 7, one layout: a thread message (5) names its thread's first message; a contact
+//   card (6) mentions exactly the person and its text is their invite link; a location (7) has a `geo:`
+//   URI as its text (RFC 5870), mentions nobody; neither answers a message or carries an attachment.
 //   kind 1 or 2: forwarded 1 byte | everyone 1 byte | mention count 1 byte (at most 50)
 //                | mentioned identities, 32 bytes each, ascending | text length 4 bytes (1 to 4,096)
 //                | text, UTF-8 (0 to 4,096 bytes; 0 only for a message with attachments)
@@ -14,7 +19,10 @@
 //                  2 audio, 3 file) | width 4 | height 4 | duration 4 (ms) | thumbnail address 32 (zero: none)
 // Nothing follows.
 
-export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3 });
+export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3, emote: 4, thread: 5, contact: 6, location: 7, pin: 8, unpin: 9 });
+/** The kinds a page shows as a row: a message and the kinds laid out like one. An edit and a reaction change a row; a pin and an unpin mark one. */
+export const ROWS = Object.freeze([KIND.message, KIND.emote, KIND.thread, KIND.contact, KIND.location]);
+const MARKS = Object.freeze([KIND.pin, KIND.unpin]);
 export const ATTACHMENT = Object.freeze({ image: 0, video: 1, audio: 2, file: 3 });
 export const ATTACHMENTS_MAX = 4;
 export const ATTACHMENT_BYTES_MAX = 25 * 1024 * 1024;
@@ -36,6 +44,7 @@ export function encodeContent({ kind = KIND.message, sent = 0, relates = null, t
   out.push(...new Uint8Array(time.buffer));
   out.push(relates ? 1 : 0);
   if (relates) out.push(...relates);
+  if (MARKS.includes(kind)) return Uint8Array.from(out);
   if (kind === KIND.reaction) {
     const bytes = encoder.encode(key.normalize("NFC"));
     out.push(bytes.length, ...bytes);
@@ -68,6 +77,7 @@ export function decodeContent(bytes) {
     const relates = bytes[10] === 1 ? bytes.slice(11, 43) : null;
     if (relates) at = 43;
     const content = { version: bytes[0], kind: bytes[1], sent: view.getBigUint64(2), relates };
+    if (MARKS.includes(content.kind)) return content;
     if (content.kind === KIND.reaction) {
       return { ...content, key: decoder.decode(bytes.slice(at + 1, at + 1 + bytes[at])) };
     }
@@ -88,4 +98,24 @@ export function decodeContent(bytes) {
   } catch {
     return null;
   }
+}
+
+/**
+ * A position as the text of a location (kind 7): a `geo:` URI (RFC 5870) in degrees, WGS 84, with at
+ * most six decimals (about 0.1 m), and `;u=` metres of uncertainty when known. Null when out of range.
+ */
+export function geoText({ latitude, longitude, uncertainty }) {
+  if (!(Math.abs(latitude) <= 90) || !(Math.abs(longitude) <= 180)) return null;
+  const degrees = (value) => String(Number(value.toFixed(6)));
+  const u = Number.isFinite(uncertainty) && uncertainty >= 0 ? `;u=${Math.round(uncertainty)}` : "";
+  return `geo:${degrees(latitude)},${degrees(longitude)}${u}`;
+}
+
+/** The position a location's text names, or null when it is not one `geo:` URI as `geoText` writes it. */
+export function readGeo(text) {
+  const found = /^geo:(-?\d{1,2}(?:\.\d{1,6})?),(-?\d{1,3}(?:\.\d{1,6})?)(?:;u=(\d{1,7}))?$/.exec(text ?? "");
+  if (!found) return null;
+  const [latitude, longitude] = [Number(found[1]), Number(found[2])];
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+  return { latitude, longitude, uncertainty: found[3] === undefined ? null : Number(found[3]) };
 }

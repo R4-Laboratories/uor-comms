@@ -287,7 +287,7 @@ theorem{
 theorem{
   name: aKnownKindOfVersionOneIsNotNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((kind <=? 3) && (Comms.Content::newer version kind))) = false),
+  statement: (((version =? 1) && ((kind <=? 9) && (Comms.Content::newer version kind))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Quot.sound, propext]
 }
@@ -311,9 +311,188 @@ theorem{
 theorem{
   name: anUnknownKindOfVersionOneIsNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((3 <? kind) && (not (Comms.Content::newer version kind)))) = false),
+  statement: (((version =? 1) && ((9 <? kind) && (not (Comms.Content::newer version kind)))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: onlyKindsFourToSevenAreLaterKinds,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: ((((kind <? 4) || (7 <? kind)) && (Comms.Content::laterAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aLaterKindIsVersionOne,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((not (version =? 1)) && (Comms.Content::laterAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aThreadMessageNamesItsThread,
+  parameters: [
+    version : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: ((Comms.Content::laterAllowed version 5 0 forwarded everyone mentions textLength attachments) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aContactCardNamesOnePerson,
+  parameters: [
+    version : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((not (mentions =? 1)) && (Comms.Content::laterAllowed version 6 relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aLocationMentionsNobody,
+  parameters: [
+    version : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((0 <? mentions) && (Comms.Content::laterAllowed version 7 relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aContactCardAndALocationCarryNoAttachmentAndAnswerNothing,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((((kind =? 6) || (kind =? 7)) && (((0 <? attachments) || (0 <? relates)) || (textLength =? 0))) && (Comms.Content::laterAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aLaterKindHasTextOrAnAttachment,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat
+  ],
+  statement: ((Comms.Content::laterAllowed version kind relates forwarded everyone mentions 0 0) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aLaterKindKeepsTheLimitsOfAMessage,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((((4096 <? textLength) || (50 <? mentions)) || (((4 <? attachments) || (1 <? forwarded)) || (1 <? everyone))) && (Comms.Content::laterAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: newerContentIsNeverReadAsALaterKind,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((Comms.Content::newer version kind) && (Comms.Content::laterAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::laterAllowed, Comms.Content::newer]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aMarkNamesItsMessage,
+  parameters: [version : Nat, kind : Nat],
+  statement: ((Comms.Content::markAllowed version kind 0) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::markAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: onlyAPinOrAnUnpinIsAMark,
+  parameters: [version : Nat, kind : Nat, relates : Nat],
+  statement: ((((kind <? 8) || (9 <? kind)) && (Comms.Content::markAllowed version kind relates)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::markAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aMarkIsVersionOne,
+  parameters: [version : Nat, kind : Nat, relates : Nat],
+  statement: (((not (version =? 1)) && (Comms.Content::markAllowed version kind relates)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::markAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: newerContentIsNeverReadAsAMark,
+  parameters: [version : Nat, kind : Nat, relates : Nat],
+  statement: (((Comms.Content::newer version kind) && (Comms.Content::markAllowed version kind relates)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::markAllowed, Comms.Content::newer]},
+  axioms: [Quot.sound, propext]
 }
 \end{semanticmodule}
 \end{lexlean}

@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { blake3 } from "../try/vendor/prism-code/src/blake3.mjs";
 import { loadArchive } from "../try/vendor/prism-code/src/index.mjs";
-import { decodeContent, encodeContent, KIND } from "./content.mjs";
+import { decodeContent, encodeContent, geoText, KIND, readGeo } from "./content.mjs";
 import { open } from "./engine.mjs";
 import { ACTION, decode, encode, hex } from "./event.mjs";
 import { kernel as kernelOver } from "./kernel.mjs";
@@ -656,7 +656,7 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
   const room = await ada.engine.createDirect(ben.identity);
   await ben.engine.join(room);
   const later = Uint8Array.from([2, 1, ...new Uint8Array(8), 0, 0, 0, 0, 0, 0, 0, 1, 104, 0]);
-  const unknownKind = Uint8Array.from([1, 9, ...new Uint8Array(8), 0]);
+  const unknownKind = Uint8Array.from([1, 10, ...new Uint8Array(8), 0]);
   await assert.rejects(ada.engine.send(room, later), { reason: "content" });
   // A newer engine wrote them: the events are admitted, and the content shows as a placeholder.
   for (const bytes of [later, unknownKind]) {
@@ -669,7 +669,159 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
     assert.equal((await ben.engine.receive({ address: hash(event), bytes: event, signature })).admitted, true);
   }
   const { messages } = await ben.engine.messages(room);
-  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 9]]);
+  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 10]]);
+});
+
+test("kinds 4 to 9: the kernel reads an emote, a thread message, a contact card, a location, a pin and an unpin, and refuses the rest", async () => {
+  const target = hash(text("an event"));
+  const person = hash(text("identity cy"));
+  const other = hash(text("identity di"));
+  const file = { address: hash(text("a file")), size: 10, kind: 3 };
+  const reads = async (fields) => kernel.content(encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  assert.equal(await reads({ kind: KIND.emote, text: "waves" }), "emote");
+  assert.equal(await reads({ kind: KIND.emote, text: "nods", relates: target }), "emote");
+  assert.equal(await reads({ kind: KIND.emote, attachments: [file] }), "emote");
+  assert.equal(await reads({ kind: KIND.emote }), "refused"); // neither text nor an attachment
+  assert.equal(await reads({ kind: KIND.thread, text: "in the thread", relates: target }), "thread");
+  assert.equal(await reads({ kind: KIND.thread, relates: target, attachments: [file] }), "thread");
+  assert.equal(await reads({ kind: KIND.thread, text: "names no thread" }), "refused");
+  assert.equal(await reads({ kind: KIND.contact, text: "https://example.org/#uc1.x", mentions: [person] }), "contact");
+  assert.equal(await reads({ kind: KIND.contact, text: "https://example.org/#uc1.x" }), "refused"); // names nobody
+  assert.equal(await reads({ kind: KIND.contact, text: "two people", mentions: [person, other] }), "refused");
+  assert.equal(await reads({ kind: KIND.contact, mentions: [person] }), "refused"); // no link
+  assert.equal(await reads({ kind: KIND.contact, text: "a reply", mentions: [person], relates: target }), "refused");
+  assert.equal(await reads({ kind: KIND.contact, text: "a file", mentions: [person], attachments: [file] }), "refused");
+  assert.equal(await reads({ kind: KIND.location, text: "geo:48.2082,16.3738;u=35" }), "location");
+  assert.equal(await reads({ kind: KIND.location }), "refused");
+  assert.equal(await reads({ kind: KIND.location, text: "geo:1,2", mentions: [person] }), "refused");
+  assert.equal(await reads({ kind: KIND.location, text: "geo:1,2", relates: target }), "refused");
+  assert.equal(await reads({ kind: KIND.location, text: "geo:1,2", attachments: [file] }), "refused");
+  assert.equal(await reads({ kind: KIND.pin, relates: target }), "pin");
+  assert.equal(await reads({ kind: KIND.unpin, relates: target }), "unpin");
+  assert.equal(await reads({ kind: KIND.pin }), "refused"); // pins nothing
+  assert.equal(await reads({ kind: KIND.unpin }), "refused");
+  // A pin says nothing more: one byte after the message it names is refused.
+  const pin = encodeContent({ kind: KIND.pin, relates: target, sent: 1_800_000_000_000 });
+  assert.equal(pin.length, 43);
+  assert.equal(await kernel.content(Uint8Array.from([...pin, 0])), "refused");
+  // Each reads back as it was laid out.
+  const card = decodeContent(encodeContent({ kind: KIND.contact, text: "a link", mentions: [person] }));
+  assert.deepEqual([card.kind, card.text, card.mentions.map(hex)], [KIND.contact, "a link", [hex(person)]]);
+  assert.deepEqual([decodeContent(pin).kind, hex(decodeContent(pin).relates)], [KIND.pin, hex(target)]);
+  // The first kind this engine does not know is newer, not refused.
+  assert.equal(await kernel.content(Uint8Array.from([1, 10, ...new Uint8Array(8), 0])), "newer");
+});
+
+test("a location's text is one geo URI: written with at most six decimals, read back, and refused out of range", () => {
+  assert.equal(geoText({ latitude: 48.20817412, longitude: 16.3738, uncertainty: 34.6 }), "geo:48.208174,16.3738;u=35");
+  assert.equal(geoText({ latitude: -33.9, longitude: -70 }), "geo:-33.9,-70");
+  assert.equal(geoText({ latitude: 91, longitude: 0 }), null);
+  assert.equal(geoText({ latitude: 0, longitude: 180.5 }), null);
+  assert.equal(geoText({ latitude: NaN, longitude: 0 }), null);
+  assert.deepEqual(readGeo("geo:48.208174,16.3738;u=35"), { latitude: 48.208174, longitude: 16.3738, uncertainty: 35 });
+  assert.deepEqual(readGeo("geo:-33.9,-70"), { latitude: -33.9, longitude: -70, uncertainty: null });
+  for (const bad of ["", "48.2,16.3", "geo:91,0", "geo:0,181", "geo:1,2,3", "geo:1,2;crs=wgs84", "geo:1,2\nhome", "geo:1.1234567,2"]) {
+    assert.equal(readGeo(bad), null, bad);
+  }
+});
+
+test("rows: an emote, a contact card and a location are listed with their kind; a thread's messages are listed under it and counted on its first message", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const say = (side, fields) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  const root = await say(ada, { text: "shall we?" });
+  const wave = await say(ben, { kind: KIND.emote, text: "waves" });
+  const first = await say(ben, { kind: KIND.thread, relates: root, text: "yes" });
+  const second = await say(ada, { kind: KIND.thread, relates: root, text: "whne?" });
+  await say(ada, { kind: KIND.edit, relates: second, text: "when?" });
+  await say(ben, { kind: KIND.reaction, relates: second, key: "+1" });
+  const dropped = await say(ben, { kind: KIND.thread, relates: root, text: "never mind" });
+  await ben.engine.redact(room, dropped);
+  const card = await say(ada, { kind: KIND.contact, text: "https://example.org/#uc1.cy", mentions: [ben.identity] });
+  await say(ben, { kind: KIND.edit, relates: card, text: "https://example.org/#uc1.other" }); // not the sender
+  await say(ada, { kind: KIND.edit, relates: card, text: "https://example.org/#uc1.changed" }); // a card is not edited
+  const place = await say(ben, { kind: KIND.location, text: geoText({ latitude: 48.2082, longitude: 16.3738, uncertainty: 35 }) });
+  await say(ben, { kind: KIND.location, text: "somewhere nice" }); // not a position: left out
+  for (const side of [ada, ben]) {
+    for (const e of side.engine.timeline(room, { limit: 1000 }).events) {
+      if (e.action === ACTION.send && !e.redacted) await side.engine.content(e.content);
+    }
+  }
+  for (const side of [ada, ben]) {
+    const { messages } = await side.engine.messages(room);
+    assert.deepEqual(messages.map((m) => [hex(m.address), m.kind]),
+      [[root, KIND.message], [wave, KIND.emote], [card, KIND.contact], [place, KIND.location]].map(([a, k]) => [hex(a), k]));
+    // The thread is counted on its first message: two replies stand, the redacted one does not.
+    assert.deepEqual([messages[0].replies, hex(messages[0].lastReply), messages[0].thread], [2, hex(second), null]);
+    assert.deepEqual([messages[1].text, messages[1].replies], ["waves", 0]);
+    assert.deepEqual([hex(messages[2].contact), messages[2].text, messages[2].edited], [hex(ben.identity), "https://example.org/#uc1.cy", null]);
+    assert.deepEqual(messages[3].location, { latitude: 48.2082, longitude: 16.3738, uncertainty: 35 });
+    const thread = await side.engine.messages(room, { thread: root });
+    assert.deepEqual(thread.messages.map((m) => [hex(m.address), m.text, hex(m.thread), m.replyTo]),
+      [[hex(first), "yes", hex(root), null], [hex(second), "when?", hex(root), null]]);
+    assert.equal(thread.messages[1].edited !== null, true);
+    assert.deepEqual(thread.messages[1].reactions, { "+1": [hex(ben.identity)] });
+    assert.deepEqual([thread.hasMore, thread.missing], [false, 0]);
+    const page = await side.engine.messages(room, { thread: root, limit: 1 });
+    assert.deepEqual([page.messages.map((m) => m.text), page.hasMore], [["when?"], true]);
+    // A message nobody answered in a thread has an empty thread; an address the room lacks has none.
+    assert.deepEqual((await side.engine.messages(room, { thread: wave })).messages, []);
+    await assert.rejects(side.engine.messages(room, { thread: hash(text("nothing")) }), { reason: "unknown event" });
+  }
+  // A contact card names a person; it is not a mention of them. A thread message counts as unread.
+  assert.deepEqual(await ben.engine.unread(room), { count: 3, mentions: 0, missing: 0 });
+});
+
+test("pins: whoever may send pins and unpins; the last of the two decides for each message, a redacted pin counts for nothing, and a redacted message is not listed", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const say = (side, fields) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  const sync = async () => {
+    for (const side of [ada, ben]) {
+      for (const e of side.engine.timeline(room, { limit: 1000 }).events) {
+        if (e.action === ACTION.send && !e.redacted) await side.engine.content(e.content);
+      }
+    }
+  };
+  const pinned = async (side) => (await side.engine.pinned(room)).map((p) => hex(p.message));
+  const one = await say(ada, { text: "one" });
+  const two = await say(ben, { text: "two" });
+  const three = await say(ada, { text: "three" });
+  assert.deepEqual(await pinned(ada), []);
+  const pinOne = await say(ada, { kind: KIND.pin, relates: one });
+  await say(ben, { kind: KIND.pin, relates: two });
+  await sync();
+  for (const side of [ada, ben]) assert.deepEqual(await pinned(side), [one, two].map(hex));
+  const [entry] = await ben.engine.pinned(room);
+  assert.deepEqual([hex(entry.by), hex(entry.pin)], [hex(ada.identity), hex(pinOne)]);
+  // Anyone who may send unpins another's pin; pinning again puts the message last.
+  await say(ben, { kind: KIND.unpin, relates: one });
+  await sync();
+  for (const side of [ada, ben]) assert.deepEqual(await pinned(side), [hex(two)]);
+  await say(ada, { kind: KIND.pin, relates: one });
+  await sync();
+  for (const side of [ada, ben]) assert.deepEqual(await pinned(side), [two, one].map(hex));
+  // A redacted pin counts for nothing, so the message is as it was before it: not pinned.
+  const pinThree = await say(ben, { kind: KIND.pin, relates: three });
+  await sync();
+  assert.deepEqual(await pinned(ada), [two, one, three].map(hex));
+  await ben.engine.redact(room, pinThree);
+  for (const side of [ada, ben]) assert.deepEqual(await pinned(side), [two, one].map(hex));
+  // A redacted message is no longer listed; a pin is not a row, and a pin of a pin lists nothing.
+  await ben.engine.redact(room, two);
+  await say(ada, { kind: KIND.pin, relates: pinOne });
+  await sync();
+  for (const side of [ada, ben]) {
+    assert.deepEqual(await pinned(side), [hex(one)]);
+    assert.deepEqual((await side.engine.messages(room)).messages.map((m) => m.text), ["one", "three"]);
+  }
+  await assert.rejects(ada.engine.pinned(hash(text("no room"))), { reason: "unknown room" });
 });
 
 test("a device forwards for a member only with consent, as a joined member, and only without a direct path", async () => {
