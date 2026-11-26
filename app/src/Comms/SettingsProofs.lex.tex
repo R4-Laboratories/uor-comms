@@ -70,7 +70,7 @@ theorem{
     settingsPower : Nat,
     isDirect : Nat
   ],
-  statement: (((4 <=? key) && ((senderPower <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  statement: (((4 <=? key) && ((not (key =? 6)) && ((senderPower <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)))) = false),
   proof: linear_arithmetic{
     definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
   },
@@ -307,6 +307,32 @@ theorem{
   statement: ((Comms.Settings::changeComposes action 2 key keyRest value contentZero senderStatus senderPower settingsPower isDirect parents authorities) = false),
   proof: linear_arithmetic{definitions: [Comms.Event::canonical, Comms.Settings::changeComposes]},
   axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: sharingHistoryIsZeroOrOne,
+  parameters: [
+    key : Nat,
+    value : Nat,
+    contentZero : Nat,
+    senderStatus : Nat,
+    senderPower : Nat,
+    settingsPower : Nat,
+    isDirect : Nat
+  ],
+  statement: (((key =? 6) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  proof: linear_arithmetic{
+    definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aRoomSharesNoHistoryByDefault,
+  parameters: [],
+  statement: ((Comms.Settings::defaultOf 6) = 0),
+  proof: reflexivity{},
+  axioms: []
 }
 \end{semanticmodule}
 \end{lexlean}
