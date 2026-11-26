@@ -656,7 +656,7 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
   const room = await ada.engine.createDirect(ben.identity);
   await ben.engine.join(room);
   const later = Uint8Array.from([2, 1, ...new Uint8Array(8), 0, 0, 0, 0, 0, 0, 0, 1, 104, 0]);
-  const unknownKind = Uint8Array.from([1, 14, ...new Uint8Array(8), 0]);
+  const unknownKind = Uint8Array.from([1, 16, ...new Uint8Array(8), 0]);
   await assert.rejects(ada.engine.send(room, later), { reason: "content" });
   // A newer engine wrote them: the events are admitted, and the content shows as a placeholder.
   for (const bytes of [later, unknownKind]) {
@@ -669,7 +669,7 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
     assert.equal((await ben.engine.receive({ address: hash(event), bytes: event, signature })).admitted, true);
   }
   const { messages } = await ben.engine.messages(room);
-  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 14]]);
+  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 16]]);
 });
 
 test("kinds 4 to 9: the kernel reads an emote, a thread message, a contact card, a location, a pin and an unpin, and refuses the rest", async () => {
@@ -709,7 +709,7 @@ test("kinds 4 to 9: the kernel reads an emote, a thread message, a contact card,
   assert.deepEqual([card.kind, card.text, card.mentions.map(hex)], [KIND.contact, "a link", [hex(person)]]);
   assert.deepEqual([decodeContent(pin).kind, hex(decodeContent(pin).relates)], [KIND.pin, hex(target)]);
   // The first kind this engine does not know is newer, not refused.
-  assert.equal(await kernel.content(Uint8Array.from([1, 14, ...new Uint8Array(8), 0])), "newer");
+  assert.equal(await kernel.content(Uint8Array.from([1, 16, ...new Uint8Array(8), 0])), "newer");
 });
 
 test("a location's text is one geo URI: written with at most six decimals, read back, and refused out of range", () => {
@@ -931,6 +931,59 @@ test("polls: one vote per member, the newest that counts; many answers only wher
   assert.equal((await ben.engine.unread(room)).count, 2);
 });
 
+test("spaces: a space is a room marked as one that lists rooms; its admins keep the list, the last listing or unlisting of a room decides, and a later member reads it", async () => {
+  const wire = direct();
+  const [ada, ben, cy] = [await peer("ada", wire, { sealed: true }), await peer("ben", wire, { sealed: true }), await peer("cy", wire, { sealed: true })];
+  const all = [ada, ben, cy];
+  for (const a of all) for (const b of all) if (a !== b) await b.engine.keys.learn(await a.engine.keys.record());
+  const settle = () => new Promise((done) => setTimeout(done, 200));
+  const space = await ada.engine.createSpace();
+  const state = await ada.engine.state(space);
+  assert.deepEqual([state.space, state.history, state.power.send, state.joinFrom], [true, true, 50, null]);
+  assert.equal((await ada.engine.preview(space)).space, true);
+  const [general, random, secret] = [await ada.engine.createRoom(), await ada.engine.createRoom(), await ada.engine.createRoom()];
+  assert.equal((await ada.engine.state(general)).space, false);
+  const mark = (side, kind, room) => side.engine.send(space, encodeContent({ kind, relates: room, sent: 1_800_000_000_000 }));
+  const listOf = async (side) => {
+    for (const e of side.engine.timeline(space, { limit: 1000 }).events) if (e.action === ACTION.send && !e.redacted) await side.engine.content(e.content);
+    return (await side.engine.children(space)).map((c) => hex(c.room));
+  };
+  assert.equal(await kernel.content(encodeContent({ kind: KIND.lists, relates: general })), "lists");
+  assert.equal(await kernel.content(encodeContent({ kind: KIND.unlists, relates: general })), "unlists");
+  assert.equal(await kernel.content(encodeContent({ kind: KIND.lists })), "refused"); // lists nothing
+  const first = await mark(ada, KIND.lists, general);
+  await mark(ada, KIND.lists, random);
+  await mark(ada, KIND.lists, space); // a space does not list itself
+  assert.deepEqual(await listOf(ada), [general, random].map(hex));
+  const [entry] = await ada.engine.children(space);
+  assert.deepEqual([hex(entry.by), hex(entry.entry)], [hex(ada.identity), hex(first)]);
+  // Unlisting, then listing again, puts the room last; a redacted listing counts for nothing.
+  await mark(ada, KIND.unlists, general);
+  assert.deepEqual(await listOf(ada), [hex(random)]);
+  await mark(ada, KIND.lists, general);
+  const dropped = await mark(ada, KIND.lists, secret);
+  assert.deepEqual(await listOf(ada), [random, general, secret].map(hex));
+  await ada.engine.redact(space, dropped);
+  assert.deepEqual(await listOf(ada), [random, general].map(hex));
+  // A member reads the list and cannot change it: sending in a space needs power 50.
+  await ada.engine.invite(space, ben.identity);
+  await ben.engine.join(space);
+  await settle();
+  assert.deepEqual(await listOf(ben), [random, general].map(hex)); // listed before Ben joined: the space shares its history
+  await assert.rejects(mark(ben, KIND.lists, secret), { reason: "needs power" });
+  // A room says which space's members may join it; only an address or nothing fits, and a direct room has none.
+  await ada.engine.changeSetting(general, "joinFrom", space);
+  assert.equal(hex((await ada.engine.state(general)).joinFrom), hex(space));
+  assert.equal(ada.engine.carries(general, space), false); // a room's address names no content to fetch
+  await ada.engine.changeSetting(general, "joinFrom", null);
+  assert.equal((await ada.engine.state(general)).joinFrom, null);
+  await assert.rejects(ada.engine.changeSetting(general, "joinFrom", text("not an address")), { reason: "malformed" });
+  const pair = await ada.engine.createDirect(cy.identity);
+  assert.equal(await ada.engine.mayChangeSetting(pair, "space", true), false);
+  assert.equal(await ada.engine.mayChangeSetting(pair, "joinFrom", space), false);
+  await assert.rejects(ada.engine.children(hash(text("no room"))), { reason: "unknown room" });
+});
+
 test("a device forwards for a member only with consent, as a joined member, and only without a direct path", async () => {
   const wire = direct();
   const ada = await peer("ada", wire);
@@ -1002,7 +1055,7 @@ test("a room's preview is its name, picture, number of joined members and whethe
   const ben = await peer("ben", wire);
   const room = await ada.engine.createRoom();
   await ada.engine.invite(room, ben.identity);
-  assert.deepEqual(await ada.engine.preview(room), { name: null, picture: null, members: 1, open: false });
+  assert.deepEqual(await ada.engine.preview(room), { name: null, picture: null, members: 1, open: false, space: false });
   await ben.engine.join(room);
   await ada.engine.changeSetting(room, "name", text("the club"));
   await ada.engine.changeSetting(room, "picture", text("a picture"));

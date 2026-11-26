@@ -383,7 +383,7 @@ export function webrtcTransport({
       const seen = engine.rooms().some((r) => hex(r) === hex(room)) ? await engine.preview?.(room) : null;
       if (seen) peer.previewing.set(hex(room), seen.picture);
       return send(peer, { t: "previewed", id: message.id, preview: seen && { name: seen.name ? b64(seen.name) : null,
-        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open } });
+        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open, space: Boolean(seen.space) } });
     }
     if (message.t === "previewed") return pending.get(message.id)?.(message.preview);
     // Asking to hold an open room, to join it: refused unless the room is open now.
@@ -657,7 +657,7 @@ export function webrtcTransport({
           const id = hex(random(8));
           ids.push(id);
           pending.set(id, (p) => {
-            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open }); }
+            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open, space: p.space === true }); }
             else if (--open === 0) { clearTimeout(timeout); finish(null); }
           });
           send(peer, { t: "preview", id, room: b64(room) });

@@ -70,7 +70,7 @@ theorem{
     settingsPower : Nat,
     isDirect : Nat
   ],
-  statement: (((4 <=? key) && ((not (key =? 6)) && ((senderPower <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)))) = false),
+  statement: (((4 <=? key) && ((not ((key =? 6) || (key =? 7))) && ((senderPower <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)))) = false),
   proof: linear_arithmetic{
     definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
   },
@@ -106,7 +106,7 @@ theorem{
     settingsPower : Nat,
     isDirect : Nat
   ],
-  statement: (((2 <? key) && ((not (contentZero =? 1)) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  statement: (((2 <? key) && ((not (key =? 8)) && ((not (contentZero =? 1)) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect)))) = false),
   proof: linear_arithmetic{
     definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
   },
@@ -331,6 +331,58 @@ theorem{
   name: aRoomSharesNoHistoryByDefault,
   parameters: [],
   statement: ((Comms.Settings::defaultOf 6) = 0),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: beingASpaceIsZeroOrOne,
+  parameters: [
+    key : Nat,
+    value : Nat,
+    contentZero : Nat,
+    senderStatus : Nat,
+    senderPower : Nat,
+    settingsPower : Nat,
+    isDirect : Nat
+  ],
+  statement: (((key =? 7) && ((1 <? value) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  proof: linear_arithmetic{
+    definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: theSpaceWhoseMembersMayJoinIsNamedByAddress,
+  parameters: [
+    key : Nat,
+    value : Nat,
+    contentZero : Nat,
+    senderStatus : Nat,
+    senderPower : Nat,
+    settingsPower : Nat,
+    isDirect : Nat
+  ],
+  statement: (((key =? 8) && ((not (value =? 0)) && (Comms.Settings::mayChange key value contentZero senderStatus senderPower settingsPower isDirect))) = false),
+  proof: linear_arithmetic{
+    definitions: [Comms.Settings::known, Comms.Settings::mayChange, Comms.Settings::valueFits]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aRoomIsNoSpaceByDefault,
+  parameters: [],
+  statement: ((Comms.Settings::defaultOf 7) = 0),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: aRoomAdmitsNoSpaceByDefault,
+  parameters: [],
+  statement: ((Comms.Settings::defaultOf 8) = 0),
   proof: reflexivity{},
   axioms: []
 }

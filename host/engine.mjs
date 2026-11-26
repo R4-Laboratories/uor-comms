@@ -16,9 +16,9 @@ import { ACTION, ZERO, decode, encode, hex, isZero } from "./event.mjs";
 const ABSENT = Object.freeze({ status: 0, power: 0 });
 // Room settings by key (`Comms.Settings`): the target's first word names one, `granted` holds a number,
 // `content` the address of a name, description or picture. Defaults are the kernel's (`defaultOf`).
-const SETTING = Object.freeze({ name: 0, description: 1, picture: 2, open: 3, settings: 4, redact: 5, history: 6 });
+const SETTING = Object.freeze({ name: 0, description: 1, picture: 2, open: 3, settings: 4, redact: 5, history: 6, space: 7, joinFrom: 8 });
 const POWER_KEYS = Object.freeze({ invite: 12, kick: 13, ban: 14, unban: 15, send: 16, setPower: 17, redact: 5, settings: 4 });
-const KEYS = [0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17];
+const KEYS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17];
 const requiredKey = (action) => 10 + action; // `Comms.Settings::requiredKey`
 const CREATOR_POWER = 100;
 // Events held for a missing parent, at most; the oldest is dropped first. Not a model rule.
@@ -297,7 +297,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     const event = { address, bytes, signature, fields, depth };
     target.events.set(hex(address), event);
     // A message's content, and a settings change's name, description or picture, may be fetched by members.
-    const namesContent = (action, content) => (action === ACTION.send || action === ACTION.change) && !isZero(content);
+    // The space a room admits members of (setting 8) is a room's address in the same field, and names no content.
+    const namesContent = (action, content) => (action === ACTION.send || (action === ACTION.change && keyOf(fields.target) <= SETTING.picture)) && !isZero(content);
     if (namesContent(fields.action, fields.content)) {
       const naming = target.contents.get(hex(fields.content)) ?? new Set();
       target.contents.set(hex(fields.content), naming.add(hex(address)));
@@ -422,9 +423,14 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       key = SETTING[setting];
       // Asking (`mayChangeSetting`) only names the bytes; changing stores them.
       if (value !== null) content = keep ? await store.put(value) : hash(value);
-    } else if (setting === "open" || setting === "history") {
+    } else if (setting === "open" || setting === "history" || setting === "space") {
       key = SETTING[setting];
       granted = value ? 1 : 0;
+    } else if (setting === "joinFrom") {
+      // A room's address, not content: nothing is stored, and null clears it.
+      key = SETTING.joinFrom;
+      if (value !== null && !(value instanceof Uint8Array && value.length === 32)) throw new Refused("malformed");
+      content = value ?? ZERO;
     } else if (setting.startsWith("power.") && setting.slice(6) in POWER_KEYS) {
       key = POWER_KEYS[setting.slice(6)];
       granted = value;
@@ -504,6 +510,18 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       if (!CREATED.has(await kernel.create(bytes))) throw new Refused("malformed");
       return publish(bytes, onStep);
     },
+    /**
+     * Creates a space: a room marked as one (setting 7), which shares its history so that a member who
+     * joins later reads the rooms listed before, and in which only power 50 sends, so admins keep the list
+     * and members read it. Four events; each can also be sent by hand with `createRoom` and `changeSetting`.
+     */
+    async createSpace(options = {}) {
+      const room = await this.createRoom(options);
+      await this.changeSetting(room, "history", true, options);
+      await this.changeSetting(room, "space", true, options);
+      await this.changeSetting(room, "power.send", 50, options);
+      return room;
+    },
     createDirect(target, options = {}) {
       if (isZero(target)) throw new Refused("a direct room names a target");
       return this.createRoom({ ...options, target });
@@ -552,7 +570,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const settings = await api.state(roomId);
       const name = settings.name && !onlyRedacted(settings.name) ? await store.get(settings.name) : null;
       const members = [...room.state.values()].filter((m) => m.status === 2).length;
-      return { name, picture: settings.picture, members, open: settings.open };
+      return { name, picture: settings.picture, members, open: settings.open, space: settings.space };
     },
     async state(roomId) {
       const room = rooms.get(hex(roomId));
@@ -565,6 +583,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       for (const [name, key] of Object.entries(POWER_KEYS)) power[name] = await valueOf(room.state, key);
       return { name: content(SETTING.name), description: content(SETTING.description), picture: content(SETTING.picture),
         open: (await valueOf(room.state, SETTING.open)) === 1, history: (await valueOf(room.state, SETTING.history)) === 1,
+        space: (await valueOf(room.state, SETTING.space)) === 1, joinFrom: content(SETTING.joinFrom),
         power, direct: Boolean(room.direct) };
     },
     /**
@@ -964,6 +983,31 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       }
       const start = Math.max(0, end - limit);
       return { messages: shown.slice(start, end), hasMore: start > 0, missing, locked };
+    },
+    /**
+     * The rooms a space lists, in the order they were listed: `{ room, by, entry }`, the room's address,
+     * who listed it and the listing's own event. Listing and unlisting are content (kinds 14 and 15), so
+     * whoever may send in the space keeps its list, and for each room the last of the two in the fold order
+     * decides; a redacted one counts for nothing. A space does not list itself. Whether an address is a
+     * room at all is not checked here: a page learns it from the room's preview. Read from this device's
+     * store only. Host code, not a model rule. Throws `unknown room`.
+     */
+    async children(roomId) {
+      const room = rooms.get(hex(roomId));
+      if (!room) throw new Refused("unknown room");
+      const sends = room.order.filter((e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e));
+      const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content, e.fields.sender)));
+      const listed = new Map(); // room -> its deciding listing; a Map keeps the order of listing
+      sends.forEach((event, i) => {
+        const content = contents[i];
+        if (!content || content === LOCKED || content.unknown) return;
+        if (content.kind !== KIND.lists && content.kind !== KIND.unlists) return;
+        listed.delete(hex(content.relates));
+        if (content.kind === KIND.lists && hex(content.relates) !== hex(room.id)) {
+          listed.set(hex(content.relates), { room: content.relates, by: event.fields.sender, entry: event.address });
+        }
+      });
+      return [...listed.values()];
     },
     /**
      * The room's pinned messages, in the order they were pinned: `{ message, by, pin }`, the message's
