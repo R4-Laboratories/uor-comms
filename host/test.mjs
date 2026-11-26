@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { blake3 } from "../try/vendor/prism-code/src/blake3.mjs";
 import { loadArchive } from "../try/vendor/prism-code/src/index.mjs";
-import { decodeContent, encodeContent, geoText, KIND, readGeo } from "./content.mjs";
+import { decodeContent, encodeContent, geoText, KIND, pollText, readGeo, readPoll, readVote, voteKey } from "./content.mjs";
 import { open } from "./engine.mjs";
 import { ACTION, decode, encode, hex } from "./event.mjs";
 import { kernel as kernelOver } from "./kernel.mjs";
@@ -656,7 +656,7 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
   const room = await ada.engine.createDirect(ben.identity);
   await ben.engine.join(room);
   const later = Uint8Array.from([2, 1, ...new Uint8Array(8), 0, 0, 0, 0, 0, 0, 0, 1, 104, 0]);
-  const unknownKind = Uint8Array.from([1, 10, ...new Uint8Array(8), 0]);
+  const unknownKind = Uint8Array.from([1, 14, ...new Uint8Array(8), 0]);
   await assert.rejects(ada.engine.send(room, later), { reason: "content" });
   // A newer engine wrote them: the events are admitted, and the content shows as a placeholder.
   for (const bytes of [later, unknownKind]) {
@@ -669,7 +669,7 @@ test("content of a newer version or unknown kind is listed as unknown, not lost,
     assert.equal((await ben.engine.receive({ address: hash(event), bytes: event, signature })).admitted, true);
   }
   const { messages } = await ben.engine.messages(room);
-  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 10]]);
+  assert.deepEqual(messages.map((m) => [m.unknown, m.version, m.kind]), [[true, 2, 1], [true, 1, 14]]);
 });
 
 test("kinds 4 to 9: the kernel reads an emote, a thread message, a contact card, a location, a pin and an unpin, and refuses the rest", async () => {
@@ -709,7 +709,7 @@ test("kinds 4 to 9: the kernel reads an emote, a thread message, a contact card,
   assert.deepEqual([card.kind, card.text, card.mentions.map(hex)], [KIND.contact, "a link", [hex(person)]]);
   assert.deepEqual([decodeContent(pin).kind, hex(decodeContent(pin).relates)], [KIND.pin, hex(target)]);
   // The first kind this engine does not know is newer, not refused.
-  assert.equal(await kernel.content(Uint8Array.from([1, 10, ...new Uint8Array(8), 0])), "newer");
+  assert.equal(await kernel.content(Uint8Array.from([1, 14, ...new Uint8Array(8), 0])), "newer");
 });
 
 test("a location's text is one geo URI: written with at most six decimals, read back, and refused out of range", () => {
@@ -822,6 +822,113 @@ test("pins: whoever may send pins and unpins; the last of the two decides for ea
     assert.deepEqual((await side.engine.messages(room)).messages.map((m) => m.text), ["one", "three"]);
   }
   await assert.rejects(ada.engine.pinned(hash(text("no room"))), { reason: "unknown room" });
+});
+
+test("kinds 10 to 13: the kernel reads a poll, a vote and the end of a poll, and refuses the rest", async () => {
+  const target = hash(text("a poll"));
+  const file = { address: hash(text("a file")), size: 10, kind: 3 };
+  const reads = async (fields) => kernel.content(encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  const asks = pollText({ question: "Lunch?", options: ["Soup", "Salad"] });
+  assert.equal(asks, "Lunch?\nSoup\nSalad");
+  assert.equal(await reads({ kind: KIND.poll, text: asks }), "poll");
+  assert.equal(await reads({ kind: KIND.pollMany, text: asks }), "poll-many");
+  assert.equal(await reads({ kind: KIND.poll }), "refused"); // asks nothing
+  assert.equal(await reads({ kind: KIND.poll, text: asks, relates: target }), "refused");
+  assert.equal(await reads({ kind: KIND.pollMany, text: asks, attachments: [file] }), "refused");
+  assert.equal(await reads({ kind: KIND.vote, relates: target, key: voteKey([2]) }), "vote");
+  assert.equal(await reads({ kind: KIND.vote, relates: target, key: voteKey([3, 1]) }), "vote");
+  assert.equal(await reads({ kind: KIND.vote, key: "1" }), "refused"); // names no poll
+  assert.equal(await reads({ kind: KIND.vote, relates: target }), "refused"); // chooses nothing
+  assert.equal(await reads({ kind: KIND.vote, relates: target, key: "1, 2" }), "refused"); // a space in the key
+  assert.equal(await reads({ kind: KIND.pollEnd, relates: target }), "poll-end");
+  assert.equal(await reads({ kind: KIND.pollEnd }), "refused");
+  assert.equal(encodeContent({ kind: KIND.pollEnd, relates: target }).length, 43);
+  const vote = decodeContent(encodeContent({ kind: KIND.vote, relates: target, key: voteKey([3, 1, 3]) }));
+  assert.deepEqual([vote.kind, vote.key, hex(vote.relates)], [KIND.vote, "1,3", hex(target)]);
+});
+
+test("a poll's text is a question and 2 to 12 options; a vote's key names options once each, ascending, one where the poll takes one", () => {
+  assert.equal(pollText({ question: " Lunch? ", options: ["Soup ", "Salad"] }), "Lunch?\nSoup\nSalad");
+  assert.equal(pollText({ question: "Lunch?", options: ["Soup"] }), null);
+  assert.equal(pollText({ question: "", options: ["Soup", "Salad"] }), null);
+  assert.equal(pollText({ question: "Lunch?", options: ["Soup", " "] }), null);
+  assert.equal(pollText({ question: "Lunch?", options: ["Soup", "Sal\nad"] }), null);
+  assert.equal(pollText({ question: "Lunch?", options: Array.from({ length: 13 }, (_, i) => `option ${i}`) }), null);
+  assert.equal(typeof pollText({ question: "Lunch?", options: Array.from({ length: 12 }, (_, i) => `option ${i}`) }), "string");
+  assert.deepEqual(readPoll("Lunch?\nSoup\nSalad"), { question: "Lunch?", options: ["Soup", "Salad"] });
+  for (const bad of ["", "Lunch?", "Lunch?\nSoup", "Lunch?\nSoup\n", "\nSoup\nSalad", `Q\n${Array.from({ length: 13 }, () => "o").join("\n")}`]) {
+    assert.equal(readPoll(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(voteKey([3, 1, 3]), "1,3");
+  assert.deepEqual(readVote("2", 3, false), [2]);
+  assert.deepEqual(readVote("1,3", 3, true), [1, 3]);
+  for (const [key, count, many] of [["1,3", 3, false], ["4", 3, true], ["0", 3, true], ["3,1", 3, true], ["1,1", 3, true], ["01", 3, true], ["one", 3, true], ["", 3, true]]) {
+    assert.equal(readVote(key, count, many), null, key);
+  }
+});
+
+test("polls: one vote per member, the newest that counts; many answers only where the poll takes them; only its sender ends it, and a vote after the end does not count", async () => {
+  const wire = direct();
+  const ada = await peer("ada", wire);
+  const ben = await peer("ben", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const say = (side, fields) => side.engine.send(room, encodeContent({ sent: 1_800_000_000_000, ...fields }));
+  const sync = async () => {
+    for (const side of [ada, ben]) {
+      for (const e of side.engine.timeline(room, { limit: 1000 }).events) {
+        if (e.action === ACTION.send && !e.redacted) await side.engine.content(e.content);
+      }
+    }
+  };
+  const [A, B] = [hex(ada.identity), hex(ben.identity)];
+  const pollOf = async (side, address) => (await side.engine.messages(room)).messages.find((m) => hex(m.address) === hex(address)).poll;
+  const lunch = await say(ada, { kind: KIND.poll, text: pollText({ question: "Lunch?", options: ["Soup", "Salad", "Pie"] }) });
+  const days = await say(ben, { kind: KIND.pollMany, text: pollText({ question: "Which days?", options: ["Mon", "Tue", "Wed"] }) });
+  await say(ada, { kind: KIND.poll, text: "not a poll" }); // one line: left out
+  const plain = await say(ada, { text: "a message" });
+  await say(ben, { kind: KIND.vote, relates: lunch, key: voteKey([1]) });
+  await say(ben, { kind: KIND.vote, relates: lunch, key: voteKey([2]) }); // Ben changes his mind
+  await say(ben, { kind: KIND.vote, relates: lunch, key: voteKey([1, 3]) }); // two answers where one is taken: does not count
+  await say(ben, { kind: KIND.vote, relates: lunch, key: "9" }); // no such option
+  await say(ada, { kind: KIND.vote, relates: lunch, key: voteKey([2]) });
+  await say(ada, { kind: KIND.vote, relates: days, key: voteKey([1, 3]) });
+  await say(ben, { kind: KIND.vote, relates: days, key: voteKey([3]) });
+  await say(ben, { kind: KIND.vote, relates: plain, key: "1" }); // a vote on a message is nothing
+  await sync();
+  for (const side of [ada, ben]) {
+    const { messages } = await side.engine.messages(room);
+    assert.deepEqual(messages.map((m) => m.kind), [KIND.poll, KIND.pollMany, KIND.message]);
+    const poll = await pollOf(side, lunch);
+    assert.deepEqual([poll.question, poll.options, poll.many, poll.ended], ["Lunch?", ["Soup", "Salad", "Pie"], false, null]);
+    assert.deepEqual(poll.votes.map((v) => [...v].sort()), [[], [A, B].sort(), []]);
+    assert.deepEqual((await pollOf(side, days)).votes, [[A], [], [A, B]]);
+    assert.equal((await pollOf(side, days)).many, true);
+    assert.equal(messages[2].poll, null);
+  }
+  // mine: this identity's choice, and every vote event of its own that counted, to take the vote back.
+  const mine = await pollOf(ben, lunch);
+  assert.deepEqual([mine.mine, mine.mineEvents.length], [[2], 2]);
+  for (const address of mine.mineEvents) await ben.engine.redact(room, address);
+  assert.deepEqual((await pollOf(ada, lunch)).votes, [[], [A], []]);
+  assert.deepEqual((await pollOf(ben, lunch)).mine, []);
+  // Only the poll's sender ends it; after the end, a vote does not count and the result stands.
+  await say(ben, { kind: KIND.pollEnd, relates: lunch });
+  await say(ben, { kind: KIND.vote, relates: lunch, key: voteKey([3]) });
+  await sync();
+  assert.deepEqual([(await pollOf(ada, lunch)).ended, (await pollOf(ada, lunch)).votes], [null, [[], [A], [B]]]);
+  const end = await say(ada, { kind: KIND.pollEnd, relates: lunch });
+  await say(ben, { kind: KIND.vote, relates: lunch, key: voteKey([1]) });
+  await sync();
+  for (const side of [ada, ben]) {
+    const poll = await pollOf(side, lunch);
+    assert.deepEqual([hex(poll.ended), poll.votes], [hex(end), [[], [A], [B]]]);
+  }
+  // A poll is not edited, and counts as an unread row; a vote does not.
+  await say(ada, { kind: KIND.edit, relates: lunch, text: pollText({ question: "Dinner?", options: ["Soup", "Salad", "Pie"] }) });
+  await sync();
+  assert.equal((await pollOf(ben, lunch)).question, "Lunch?");
+  assert.equal((await ben.engine.unread(room)).count, 2);
 });
 
 test("a device forwards for a member only with consent, as a joined member, and only without a direct path", async () => {

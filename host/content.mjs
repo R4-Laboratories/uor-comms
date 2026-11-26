@@ -4,10 +4,14 @@
 //
 // Layout, every number big-endian:
 //   version 1 byte (1) | kind 1 byte (1 message, 2 edit, 3 reaction, 4 emote, 5 thread message,
-//   6 contact card, 7 location, 8 pin, 9 unpin) | sent 8 bytes (ms since 1970)
+//   6 contact card, 7 location, 8 pin, 9 unpin, 10 poll with one answer, 11 poll with many, 12 vote,
+//   13 end of a poll) | sent 8 bytes (ms since 1970)
 //   relates 1 byte (0 or 1) | the related event's address, 32 bytes, only when relates is 1
-//   kind 3:      key length 1 byte (1 to 32) | key bytes
-//   kind 8 or 9: nothing more: a pin and an unpin name their message and say nothing else
+//   kind 3 or 12: key length 1 byte (1 to 32) | key bytes. A vote (12) names its poll, and its key is the
+//                 numbers of the options chosen, from 1, ascending, with commas: `2` or `1,3`
+//   kind 8, 9 or 13: nothing more: a pin, an unpin and the end of a poll name their message and say nothing else
+//   kind 10 or 11: laid out as a message; the text is the question and then 2 to 12 options, one a line;
+//   a poll answers no message and carries no attachment
 //   kinds 1, 2 and 4 to 7, one layout: a thread message (5) names its thread's first message; a contact
 //   card (6) mentions exactly the person and its text is their invite link; a location (7) has a `geo:`
 //   URI as its text (RFC 5870), mentions nobody; neither answers a message or carries an attachment.
@@ -19,10 +23,13 @@
 //                  2 audio, 3 file) | width 4 | height 4 | duration 4 (ms) | thumbnail address 32 (zero: none)
 // Nothing follows.
 
-export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3, emote: 4, thread: 5, contact: 6, location: 7, pin: 8, unpin: 9 });
+export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3, emote: 4, thread: 5, contact: 6, location: 7, pin: 8, unpin: 9, poll: 10, pollMany: 11, vote: 12, pollEnd: 13 });
 /** The kinds a page shows as a row: a message and the kinds laid out like one. An edit and a reaction change a row; a pin and an unpin mark one. */
-export const ROWS = Object.freeze([KIND.message, KIND.emote, KIND.thread, KIND.contact, KIND.location]);
-const MARKS = Object.freeze([KIND.pin, KIND.unpin]);
+export const ROWS = Object.freeze([KIND.message, KIND.emote, KIND.thread, KIND.contact, KIND.location, KIND.poll, KIND.pollMany]);
+const MARKS = Object.freeze([KIND.pin, KIND.unpin, KIND.pollEnd]);
+const KEYED = Object.freeze([KIND.reaction, KIND.vote]);
+export const POLL_OPTIONS_MIN = 2;
+export const POLL_OPTIONS_MAX = 12;
 export const ATTACHMENT = Object.freeze({ image: 0, video: 1, audio: 2, file: 3 });
 export const ATTACHMENTS_MAX = 4;
 export const ATTACHMENT_BYTES_MAX = 25 * 1024 * 1024;
@@ -45,7 +52,7 @@ export function encodeContent({ kind = KIND.message, sent = 0, relates = null, t
   out.push(relates ? 1 : 0);
   if (relates) out.push(...relates);
   if (MARKS.includes(kind)) return Uint8Array.from(out);
-  if (kind === KIND.reaction) {
+  if (KEYED.includes(kind)) {
     const bytes = encoder.encode(key.normalize("NFC"));
     out.push(bytes.length, ...bytes);
     return Uint8Array.from(out);
@@ -78,7 +85,7 @@ export function decodeContent(bytes) {
     if (relates) at = 43;
     const content = { version: bytes[0], kind: bytes[1], sent: view.getBigUint64(2), relates };
     if (MARKS.includes(content.kind)) return content;
-    if (content.kind === KIND.reaction) {
+    if (KEYED.includes(content.kind)) {
       return { ...content, key: decoder.decode(bytes.slice(at + 1, at + 1 + bytes[at])) };
     }
     const count = bytes[at + 2];
@@ -118,4 +125,37 @@ export function readGeo(text) {
   const [latitude, longitude] = [Number(found[1]), Number(found[2])];
   if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
   return { latitude, longitude, uncertainty: found[3] === undefined ? null : Number(found[3]) };
+}
+
+/**
+ * A poll's text (kinds 10 and 11): the question, then 2 to 12 options, one a line. Null when the question
+ * or an option is empty or holds a line end, or the options are too few or too many.
+ */
+export function pollText({ question, options }) {
+  const lines = [question, ...(options ?? [])].map((line) => String(line ?? "").normalize("NFC").trim());
+  const count = lines.length - 1;
+  if (count < POLL_OPTIONS_MIN || count > POLL_OPTIONS_MAX || lines.some((line) => line === "" || /[\r\n]/.test(line))) return null;
+  return lines.join("\n");
+}
+
+/** The question and options a poll's text holds, or null when it is not a poll as `pollText` writes it. */
+export function readPoll(text) {
+  const lines = (text ?? "").split("\n");
+  const count = lines.length - 1;
+  if (count < POLL_OPTIONS_MIN || count > POLL_OPTIONS_MAX || lines.some((line) => line.trim() === "")) return null;
+  return { question: lines[0], options: lines.slice(1) };
+}
+
+/** A vote's key: the numbers of the options chosen, counted from 1, ascending and once each. */
+export const voteKey = (choices) => [...new Set(choices)].sort((a, b) => a - b).join(",");
+
+/**
+ * The options a vote's key names, or null when it does not count: not numbers from 1 to `count`, ascending
+ * and once each, or more than one where the poll takes one answer.
+ */
+export function readVote(key, count, many) {
+  if (!/^[1-9]\d?(,[1-9]\d?)*$/.test(key ?? "")) return null;
+  const choices = key.split(",").map(Number);
+  if (choices.some((c, i) => c > count || (i > 0 && c <= choices[i - 1])) || (!many && choices.length > 1)) return null;
+  return choices;
 }

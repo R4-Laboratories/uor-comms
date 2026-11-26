@@ -10,7 +10,7 @@
 //
 // Three things here are computed, not asked: an event's depth (the rule is `Comms.Fold::depthOf`),
 // a member's standing at creation, and the power a change of power leaves. Each is named where it occurs.
-import { ATTACHMENT_BYTES_MAX, decodeContent, KIND, readGeo, ROWS } from "./content.mjs";
+import { ATTACHMENT_BYTES_MAX, decodeContent, KIND, readGeo, readPoll, readVote, ROWS } from "./content.mjs";
 import { ACTION, ZERO, decode, encode, hex, isZero } from "./event.mjs";
 
 const ABSENT = Object.freeze({ status: 0, power: 0 });
@@ -630,6 +630,9 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         const content = await contentAt(event.fields.content, event.fields.sender);
         if (content === undefined || content === LOCKED) { missing += 1; continue; }
         if (!content || !(content.unknown || ROWS.includes(content.kind))) continue;
+        // A location or a poll `messages` leaves out, its text not being one, is not counted either.
+        if (content.kind === KIND.location && !readGeo(content.text)) continue;
+        if ((content.kind === KIND.poll || content.kind === KIND.pollMany) && !readPoll(content.text)) continue;
         count += 1;
         // A contact card's one mention is the person it shares, not a notice to them.
         if (content.kind === KIND.contact) continue;
@@ -838,7 +841,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
      * last in the fold order wins; a member has one reaction, their newest (decided 2026-11-22); a redacted message, edit
      * or reaction is left out, as is content the kernel refuses. `missing` counts events whose content
      * no store or peer could give, so they could not be placed. Throws as `timeline` does.
-     * A row is a message, an emote, a contact card or a location, and each says which (`kind`). A thread
+     * A row is a message, an emote, a contact card, a location or a poll, and each says which (`kind`). A thread
      * message is a row of its thread only: `thread` names a thread's first message and lists that thread;
      * without it the room's other rows are listed, each with the number of `replies` in its thread.
      */
@@ -854,6 +857,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       const shown = [];
       const byAddress = new Map();
       const reacted = new Map(); // message -> member -> { key, events }
+      const voted = new Map(); // poll -> member -> { choices, events }
       let missing = 0;
       sends.forEach((event, i) => {
         let content = contents[i];
@@ -877,12 +881,17 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         // A location whose text is not a position is left out, as content the kernel refuses is (host code).
         const location = content.kind === KIND.location ? readGeo(content.text) : null;
         if (content.kind === KIND.location && !location) return;
+        // A poll whose text is not a question and 2 to 12 options is left out the same way.
+        const asked = content.kind === KIND.poll || content.kind === KIND.pollMany ? readPoll(content.text) : null;
+        if ((content.kind === KIND.poll || content.kind === KIND.pollMany) && !asked) return;
         namesFiles(room, event, content);
         const threaded = content.kind === KIND.thread;
         const message = { address: event.address, sender: event.fields.sender, sent: Number(content.sent), attachments: content.attachments ?? [],
           kind: content.kind, text: content.text, mentions: content.mentions, everyone: content.everyone, forwarded: content.forwarded,
           replyTo: threaded ? null : content.relates, thread: threaded ? content.relates : null, replies: 0, lastReply: null,
           contact: content.kind === KIND.contact ? content.mentions[0] : null, location,
+          poll: asked && { question: asked.question, options: asked.options, many: content.kind === KIND.pollMany,
+            votes: asked.options.map(() => []), ended: null, mine: [], mineEvents: [] },
           edited: null, reactions: {}, mine: {} };
         if (inThread(message)) shown.push(message);
         byAddress.set(hex(event.address), message);
@@ -899,6 +908,18 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         if (content.kind === KIND.edit && hex(event.fields.sender) === hex(message.sender) && EDITABLE.includes(message.kind)) {
           Object.assign(message, { text: content.text, mentions: content.mentions, everyone: content.everyone, edited: event.address });
         }
+        // A poll ends with the first end its own sender wrote; a vote after it in the fold order does not count.
+        if (content.kind === KIND.pollEnd && message.poll && !message.poll.ended && hex(event.fields.sender) === hex(message.sender)) {
+          message.poll.ended = event.address;
+        }
+        if (content.kind === KIND.vote && message.poll && !message.poll.ended) {
+          const choices = readVote(content.key, message.poll.options.length, message.poll.many);
+          if (choices) {
+            const by = voted.get(message) ?? voted.set(message, new Map()).get(message);
+            const sender = hex(event.fields.sender);
+            by.set(sender, { choices, events: [...(by.get(sender)?.events ?? []), event.address] });
+          }
+        }
         if (content.kind === KIND.reaction) {
           const by = reacted.get(message) ?? reacted.set(message, new Map()).get(message);
           const sender = hex(event.fields.sender);
@@ -911,6 +932,14 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         for (const [member, { key, events }] of by) {
           (message.reactions[key] ??= []).push(member);
           if (member === hex(identity)) message.mine[key] = events;
+        }
+      }
+      // One vote per member: the newest that counts, in the fold order. `mineEvents` lists every vote event
+      // of this identity that counted on the poll, so taking a vote back redacts them all and none returns.
+      for (const [message, by] of voted) {
+        for (const [member, { choices, events }] of by) {
+          for (const choice of choices) message.poll.votes[choice - 1].push(member);
+          if (member === hex(identity)) Object.assign(message.poll, { mine: choices, mineEvents: events });
         }
       }
       let end = shown.length;
