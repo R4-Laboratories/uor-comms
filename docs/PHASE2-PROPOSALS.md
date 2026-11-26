@@ -188,3 +188,36 @@ to the home screen.
 - Whether any browser push service accepts a call from a web page (P5).
 - The item counts are the client's inventory as read on 2026-11-26; some items sit in two groups.
 - Nothing here was built or run.
+
+## I. What was built, and three more proposals
+
+Built since (each in its own pull request, none a change to this file's proposals): P1 as decision 34, P4 as
+decision 35, P2 as decision 36 with the automatic invitation, P3 and P6 as decision 37. P5 is deferred as
+recommended. Presence was built opt-in, as a notice by choice.
+
+Three gaps remain in the engine that no one has ruled on. Each touches `Comms.Rules` or a ruling, so none
+was built.
+
+**P7. Lowering your own power.** Today nobody changes the power of a member of equal or higher power
+(`cannotChangeEqualOrHigherPower`), themselves included. So an owner cannot hand a room over: they can raise
+someone to their own power and cannot come down. Proposal: a new action, "step down", whose subject is its
+sender: a joined member sets their own power to any value below it. It adds one rule and one kernel
+question, and changes no existing theorem. Without it "transfer ownership" in the client can only mean "add
+a second owner".
+
+**P8. Muting a member.** The rules have no way to silence one member: sending needs the room's power to
+send, the same for everyone. Two ways. (a) A soft mute: a moderator's signed mark, and every peer hides
+what the member writes from then until it is lifted, as a banned member's concurrent messages are hidden
+today. Host code, no rule; the member's events are still admitted and kept. (b) A hard mute: a member flag
+the permission rule reads, so a muted member's sends are refused. That adds an input to
+`Comms.Rules::permitted` and reopens every proof that uses it. Recommended: (a), stated plainly to the
+person as "hidden for everyone", not "blocked".
+
+**P9. A read marker per thread.** Decision 22 gives each person one marker per room. `unread` now counts a
+thread's unread messages apart, but reading the room past a thread reads the thread. A marker per thread
+would be a second kind of signed marker naming the thread's first message. Recommended: leave it until the
+client shows that people miss it; it doubles the markers kept and passed on.
+
+Not proposed: a name per room for a person (the client's `/myroomnick`). A profile is one signed record per
+person (decision 31); a second name per room would be new state for one command.
+
