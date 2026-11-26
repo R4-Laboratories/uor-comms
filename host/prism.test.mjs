@@ -117,6 +117,27 @@ test("a passer-on sends the session an event names; an expired session still che
   assert.equal(await ben.verify(text("old"), old, week.identity, week.device), true);
 });
 
+test("devicesOf lists the devices known to sign for a person, and drops one whose removal is heard", async () => {
+  const { first, second } = await linked(await Prism.createPrism());
+  const laptop = await prismSigner({ frame: await frameFor(first), verifySession, hash }).ready();
+  const phone = await prismSigner({ frame: await frameFor(second), verifySession, hash }).ready();
+  let heard = null;
+  const hearing = (session, options) => verifySession(options.hear && heard ? { ...session, records: heard } : session, options);
+  let clock = 0;
+  const ben = prismSigner({ frame: null, verifySession: hearing, hash, now: () => clock });
+  const who = hex(laptop.identity);
+  assert.deepEqual(ben.devicesOf(who), []); // nobody's device is known before it proves itself here
+  await ben.learnSession(laptop.session);
+  await ben.learnSession(phone.session);
+  assert.deepEqual(ben.devicesOf(who), [hex(laptop.device), hex(phone.device)].sort());
+  assert.deepEqual(ben.devicesOf(hex(hash(text("someone else")))), []);
+  // The phone is removed: once the verdict hears it, the phone is no longer one of the person's devices.
+  heard = [...(await Prism.revokeDevice(first, second.device.id)).log.values()];
+  clock += 5 * 60_000;
+  assert.equal(await ben.verdict(phone.identity, phone.device), false);
+  assert.deepEqual(ben.devicesOf(who), [hex(laptop.device)]);
+});
+
 test("once a device's removal is heard, its verdict is false from then on", async () => {
   const { first, second } = await linked(await Prism.createPrism());
   const phone = await prismSigner({ frame: await frameFor(second), verifySession, hash }).ready();

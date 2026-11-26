@@ -18,6 +18,7 @@ This folder is the one place in the repository where non-Prism code may grow (`a
 | `keys.mjs`, `seal.mjs` | Sealing (decisions 27 to 30): X-Wing records per device, a secret per sender and epoch wrapped to the epoch's holders, content sealed before it is addressed |
 | `profiles.mjs` | Profiles (decision 31): a person's name and picture as a record signed by one of their devices; the highest counter wins, ties to the lower BLAKE3; passed on to everyone who shares a room with them, and the picture served to proven peers |
 | `trust.mjs` | Which device key belongs to which person, for pages without Prism ID and for the tests: invite links carry a key and a one-time token, and a trusted device vouches for its person's new ones |
+| `verify.mjs` | Verifying a contact (decision 34): the code two people compare, the link one scans, the verifier's private record and whether it still stands |
 | `notes.mjs` | Notes to a room's moderators (decision 37): asks to join and reports, signed by their sender's device, with who may write and hold each |
 | `transport.mjs` | WebRTC data channels between browsers, with ntfy.sh carrying only the setup on hourly BLAKE3-derived topics; peers prove their identity before any event moves |
 | `publish.mjs` | Publishes these modules and the holo on the site under `engine/<version>/`, named by their BLAKE3 |
@@ -87,6 +88,17 @@ A device's address is the BLAKE3 of its raw P-256 public key (65 bytes, uncompre
 
 Nothing else adds a key: a peer that knows someone's identity but holds no link, and shares no room with anyone you trust, is refused. `book.onLearn` hears each device learned; `saved` and `save` keep the book across reloads.
 
+## Verifying a contact
+
+`safetyCode(hash, mine, theirs)` answers the 30 digits both people see; `verifyLink(identity)` is what a person
+shows as a QR and `linkNames(link, identity)` whether a scanned one names the id held for them. Once they
+match, the page keeps `verifiedRecord({ identity, devices: signer.devicesOf(hex), at })` with the person's own
+data (`frame.appChannel`, decision 32): the engine stores no mark and tells no one. `verificationStands(record,
+signer.devicesOf(hex))` is false once none of the devices from then is still the person's: a recovery from a
+kit removes every other device, so a stolen kit ends the mark. So does a person who replaces their only
+device; the page asks to verify again. `devicesOf` knows only devices that have proven themselves to this
+device, and a removal only once the relay has told it (decision 25). Sending only to verified people is the
+page's choice: the engine wraps keys to every holder as before.
 ## Asking to join, and reporting
 
 With `notes` (`open({ ..., notes: (standing) => noteBook({ hash, signer, verdict, identity, device, standing, saved, save }) })`,
