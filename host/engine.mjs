@@ -10,7 +10,7 @@
 //
 // Three things here are computed, not asked: an event's depth (the rule is `Comms.Fold::depthOf`),
 // a member's standing at creation, and the power a change of power leaves. Each is named where it occurs.
-import { ATTACHMENT_BYTES_MAX, decodeContent, KIND } from "./content.mjs";
+import { ATTACHMENT_BYTES_MAX, decodeContent, KIND, readGeo, ROWS } from "./content.mjs";
 import { ACTION, ZERO, decode, encode, hex, isZero } from "./event.mjs";
 
 const ABSENT = Object.freeze({ status: 0, power: 0 });
@@ -39,6 +39,7 @@ const keyOf = (target) => Number(new DataView(target.buffer, target.byteOffset, 
 const newState = () => Object.assign(new Map(), { settings: new Map(), bans: [], epoch: 0, spans: new Map() });
 const NEVER = 2n ** 64n - 1n; // an epoch no member leaves at
 const STATUS_JOINED = 2;
+const EDITABLE = Object.freeze([KIND.message, KIND.emote, KIND.thread]); // the rows an edit may replace
 const LOCKED = Symbol("locked"); // sealed content whose key this device does not hold yet
 
 const citedBy = (fields) => [...fields.parents, ...fields.authorities, ...(fields.action === ACTION.redact ? [fields.target] : [])];
@@ -628,8 +629,10 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         if (hex(event.fields.sender) === hex(identity)) continue;
         const content = await contentAt(event.fields.content, event.fields.sender);
         if (content === undefined || content === LOCKED) { missing += 1; continue; }
-        if (!content || !(content.unknown || content.kind === KIND.message)) continue;
+        if (!content || !(content.unknown || ROWS.includes(content.kind))) continue;
         count += 1;
+        // A contact card's one mention is the person it shares, not a notice to them.
+        if (content.kind === KIND.contact) continue;
         if (content.everyone || content.mentions?.some((m) => hex(m) === hex(identity))) mentions += 1;
       }
       return { count, mentions, missing };
@@ -835,11 +838,16 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
      * last in the fold order wins; a member has one reaction, their newest (decided 2026-11-22); a redacted message, edit
      * or reaction is left out, as is content the kernel refuses. `missing` counts events whose content
      * no store or peer could give, so they could not be placed. Throws as `timeline` does.
+     * A row is a message, an emote, a contact card or a location, and each says which (`kind`). A thread
+     * message is a row of its thread only: `thread` names a thread's first message and lists that thread;
+     * without it the room's other rows are listed, each with the number of `replies` in its thread.
      */
-    async messages(roomId, { before, limit = TIMELINE_LIMIT } = {}) {
+    async messages(roomId, { before, limit = TIMELINE_LIMIT, thread } = {}) {
       if (!Number.isInteger(limit) || limit < 1 || limit > TIMELINE_MAX) throw new Refused("limit");
       const room = rooms.get(hex(roomId));
       if (!room) throw new Refused("unknown room");
+      if (thread !== undefined && !room.events.has(hex(thread))) throw new Refused("unknown event");
+      const inThread = (row) => (thread === undefined ? !row.thread : Boolean(row.thread) && hex(row.thread) === hex(thread));
       const sends = room.order.filter((e) => e.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e));
       const contents = await Promise.all(sends.map((e) => contentAt(e.fields.content, e.fields.sender)));
       let locked = 0;
@@ -852,29 +860,43 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         // Held, but sealed under a key that has not reached this device: a row in its place, so a page can
         // say "waiting for this message" where it belongs. Its text and time are sealed too.
         if (content === LOCKED) {
-          locked += 1;
-          shown.push({ address: event.address, sender: event.fields.sender, locked: true });
+          // Which thread a locked row belongs to is sealed too: it is listed with the room's rows.
+          if (thread === undefined) {
+            locked += 1;
+            shown.push({ address: event.address, sender: event.fields.sender, locked: true });
+          }
           return;
         }
         if (content === undefined) missing += 1;
         if (content?.unknown) {
           const message = { address: event.address, sender: event.fields.sender, unknown: true, version: content.version, kind: content.kind };
-          shown.push(message); // not in byAddress: what an unknown kind relates to is unknown too
+          if (thread === undefined) shown.push(message); // not in byAddress: what an unknown kind relates to is unknown too
           return;
         }
-        if (!content || content.kind !== KIND.message) return;
+        if (!content || !ROWS.includes(content.kind)) return;
+        // A location whose text is not a position is left out, as content the kernel refuses is (host code).
+        const location = content.kind === KIND.location ? readGeo(content.text) : null;
+        if (content.kind === KIND.location && !location) return;
         namesFiles(room, event, content);
+        const threaded = content.kind === KIND.thread;
         const message = { address: event.address, sender: event.fields.sender, sent: Number(content.sent), attachments: content.attachments ?? [],
-          text: content.text, mentions: content.mentions, everyone: content.everyone, forwarded: content.forwarded,
-          replyTo: content.relates, edited: null, reactions: {}, mine: {} };
-        shown.push(message);
+          kind: content.kind, text: content.text, mentions: content.mentions, everyone: content.everyone, forwarded: content.forwarded,
+          replyTo: threaded ? null : content.relates, thread: threaded ? content.relates : null, replies: 0, lastReply: null,
+          contact: content.kind === KIND.contact ? content.mentions[0] : null, location,
+          edited: null, reactions: {}, mine: {} };
+        if (inThread(message)) shown.push(message);
         byAddress.set(hex(event.address), message);
       });
       sends.forEach((event, i) => {
         const content = contents[i];
         const message = content?.relates && byAddress.get(hex(content.relates));
         if (!message) return;
-        if (content.kind === KIND.edit && hex(event.fields.sender) === hex(message.sender)) {
+        if (content.kind === KIND.thread && byAddress.has(hex(event.address))) {
+          message.replies += 1;
+          message.lastReply = event.address;
+        }
+        // Only text a person typed is edited: a contact card and a location are sent again instead.
+        if (content.kind === KIND.edit && hex(event.fields.sender) === hex(message.sender) && EDITABLE.includes(message.kind)) {
           Object.assign(message, { text: content.text, mentions: content.mentions, everyone: content.everyone, edited: event.address });
         }
         if (content.kind === KIND.reaction) {
@@ -900,10 +922,41 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       return { messages: shown.slice(start, end), hasMore: start > 0, missing, locked };
     },
     /**
+     * The room's pinned messages, in the order they were pinned: `{ message, by, pin }`, the message's
+     * address, who pinned it and the pin's own event. A pin and an unpin are content (kinds 8 and 9), so
+     * whoever may send may pin, and for each message the last pin or unpin in the fold order decides: two
+     * members who pin different messages at once both stand. A redacted pin or unpin counts for nothing,
+     * and a redacted message is not listed. Read from this device's store only. Host code, not a model
+     * rule. Throws `unknown room`.
+     */
+    async pinned(roomId) {
+      const room = rooms.get(hex(roomId));
+      if (!room) throw new Refused("unknown room");
+      const shown = (e) => e?.fields.action === ACTION.send && !room.redacted.has(hex(e.address)) && !softFailed(room, e);
+      const read = async (e) => {
+        const content = await contentAt(e.fields.content, e.fields.sender);
+        return content && content !== LOCKED && !content.unknown ? content : null;
+      };
+      const sends = room.order.filter(shown);
+      const contents = await Promise.all(sends.map(read));
+      const pins = new Map(); // message -> its deciding pin; a Map keeps the order of pinning
+      sends.forEach((event, i) => {
+        const content = contents[i];
+        if (content?.kind !== KIND.pin && content?.kind !== KIND.unpin) return;
+        pins.delete(hex(content.relates));
+        if (content.kind === KIND.pin) pins.set(hex(content.relates), { message: content.relates, by: event.fields.sender, pin: event.address });
+      });
+      const rows = await Promise.all([...pins.values()].map(async (pin) => {
+        const target = room.events.get(hex(pin.message));
+        return shown(target) && ROWS.includes((await read(target))?.kind) ? pin : null;
+      }));
+      return rows.filter(Boolean);
+    },
+    /**
      * A message's versions, oldest first: as sent, then each edit by its sender in the fold order. The
      * last is the one `messages` shows. A redacted edit is left out, as is one whose content this
      * device does not hold or cannot open yet. Host code, not a model rule. Throws `unknown room`, or
-     * `unknown event` when the address is not a message `messages` would show.
+     * `unknown event` when the address is not a message, an emote or a thread message that is shown.
      */
     async versions(roomId, address) {
       const room = rooms.get(hex(roomId));
@@ -915,7 +968,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       };
       const origin = room.events.get(hex(address));
       const first = origin && shown(origin) ? await read(origin) : null;
-      if (first?.kind !== KIND.message) throw new Refused("unknown event");
+      if (!EDITABLE.includes(first?.kind)) throw new Refused("unknown event"); // a message, an emote or a thread message
       const version = (e, c) => ({ address: e.address, sent: Number(c.sent), text: c.text, mentions: c.mentions, everyone: c.everyone });
       const own = room.order.filter((e) => e !== origin && shown(e) && hex(e.fields.sender) === hex(origin.fields.sender));
       const contents = await Promise.all(own.map(read));

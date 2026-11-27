@@ -125,7 +125,7 @@ statement = "An event is folded after every parent: its depth is one more than i
 id = "RK-16"
 level = "build"
 suite = "room"
-statement = "Message content version 1 is read only in its one form: a message, an edit or a reaction; an edit and a reaction name the event they concern; text has 0 to 4,096 bytes with no NUL and no carriage return, none only beside an attachment; at most four attachments, none in an edit, each of 1 byte to 25 MB; at most 50 mentions in ascending order; a reaction key of 1 to 32 bytes without whitespace; no attachment until the cipher exists; nothing after; content of a newer version, or of version 1 with an unknown kind, is answered unknown and never read as version 1"
+statement = "Message content version 1 is read only in its one form: a message, an edit, a reaction, an emote, a thread message, a contact card, a location, a pin or an unpin; an edit, a reaction, a thread message, a pin and an unpin name the event they concern, and a pin and an unpin say nothing more; a contact card names exactly one person and a location nobody, each has text, and neither answers a message or carries an attachment; text has 0 to 4,096 bytes with no NUL and no carriage return, none only beside an attachment; at most four attachments, none in an edit, each of 1 byte to 25 MB; at most 50 mentions in ascending order; a reaction key of 1 to 32 bytes without whitespace; no attachment until the cipher exists; nothing after; content of a newer version, or of version 1 with an unknown kind, is answered unknown and never read as version 1"
 
 [[id]]
 id = "RK-17"
