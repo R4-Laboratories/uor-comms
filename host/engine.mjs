@@ -75,6 +75,13 @@ const receiptBytes = (room, reader, address) => {
 export function open({ identity, device, kernel, hash, store, signer, verdict, transport, receipts = true, keys = null, profiles = null, notes = null }) {
   const rooms = new Map();
   const orphans = new Map();
+  // Decision 25, as amended on 2026-11-27. A device's removal stops it signing from then on; it does not make what it
+  // signed before inadmissible to a peer that had not yet seen it, or two peers holding the same events would fold
+  // different rooms. An event of a removed device is admitted once it is vouched for: an event that passed its own
+  // address, signature and device checks cites it, or this device kept it before. `vouched` holds those addresses;
+  // `unvouched` holds events of removed devices that nothing has built on yet. Host rules, not model rules.
+  const vouched = new Set();
+  const unvouched = new Map();
   const listeners = new Set();
   // Read markers (item 11): signed receipts, never events, never in the order or the proofs. Each room
   // keeps the latest marker per reader; one naming an event not held yet waits for it.
@@ -266,7 +273,24 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
   }
 
   /** The one way an event enters a room, whether a peer sent it or this device wrote it. */
-  async function admit({ address: claimed, bytes, signature }) {
+  async function admit(message) {
+    const fresh = [];
+    const answer = await admitOne(message, fresh);
+    // What this event vouched for, and was waiting: admitted now, each bringing in what waited on it.
+    let landed = false;
+    for (const key of fresh) {
+      const waiting = unvouched.get(key);
+      if (!waiting) continue;
+      unvouched.delete(key);
+      if ((await admit(waiting)).admitted) landed = true;
+    }
+    // Held for a parent that has just landed: its own admission followed, so answer with what is true now.
+    if (!landed || !answer.held) return answer;
+    const now = await admitOne(message, []);
+    return now.admitted ? { admitted: true, address: now.address } : now;
+  }
+
+  async function admitOne({ address: claimed, bytes, signature }, fresh) {
     const fields = decode(bytes);
     if (!fields) return { admitted: false, reason: "malformed" };
     const address = hash(bytes);
@@ -277,9 +301,23 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     // A redaction waits for the event it redacts, as an event waits for its parents.
     const cited = citedBy(fields);
     const parentsKnown = creates ? cited.length === 0 : Boolean(room) && cited.every((a) => room.events.has(hex(a)));
+    const signatureValid = await signer.verify(bytes, signature, fields.sender, fields.device);
+    let deviceMaySign = await verdict(fields.sender, fields.device);
+    const sound = hex(claimed) === hex(address) && signatureValid;
+    if (sound && !deviceMaySign && signer.removedDevice?.(fields.sender, fields.device)) {
+      if (vouched.has(hex(address))) deviceMaySign = true;
+      else {
+        // Nothing builds on it yet: kept aside, not admitted and not passed to the kernel as refused.
+        unvouched.set(hex(address), { address: claimed, bytes, signature });
+        if (unvouched.size > HELD_LIMIT) unvouched.delete(unvouched.keys().next().value);
+        return { admitted: false, reason: "device", held: true };
+      }
+    }
+    // An event that is its sender's, by a device that may sign or was vouched for, vouches for what it cites.
+    if (sound && deviceMaySign) for (const a of cited) if (!vouched.has(hex(a))) { vouched.add(hex(a)); fresh.push(hex(a)); }
     const checks = {
-      signatureValid: await signer.verify(bytes, signature, fields.sender, fields.device),
-      deviceMaySign: await verdict(fields.sender, fields.device),
+      signatureValid,
+      deviceMaySign,
       parentsKnown,
       permitted: parentsKnown && (await permitted(room, fields, bytes)),
     };
@@ -753,6 +791,8 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       // Parents first, so each event is checked once: a store returns events by address, and an event
       // admitted before its parent is held and checked again with every later admission.
       const kept = (await store.events?.()) ?? [];
+      // What this device kept, it keeps: an event it admitted before its device was removed is not judged again by that removal.
+      for (const m of kept) vouched.add(hex(m.address));
       const byAddress = new Map(kept.map((m) => [hex(m.address), m]));
       const done = new Set();
       for (const start of kept) {
