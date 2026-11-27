@@ -1,7 +1,7 @@
 // Two peers, one kernel holo, no network: each peer's announce is handed to the other's receive.
 // Run with the holo to test against:  HOLO=<path to Room kernel.holo> node --test host/test.mjs
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 
 import { blake3 } from "../try/vendor/prism-code/src/blake3.mjs";
@@ -24,10 +24,12 @@ const message = (value) => encodeContent({ text: value, sent: 1_800_000_000_000 
 
 // Devices known to the test, by address: the stand-in for Prism ID's device log.
 const devices = new Map();
+// Devices whose removal every peer of the test has heard.
+const removedDevices = new Set();
 
-async function peer(name, wire, { sealed = false } = {}) {
+async function peer(name, wire, { sealed = false, as = name } = {}) {
   const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-  const identity = hash(text(`identity ${name}`));
+  const identity = hash(text(`identity ${as}`)); // `as`: another device of that person
   const device = hash(new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey)));
   devices.set(hex(device), { identity: hex(identity), key: keys.publicKey });
   const algorithm = { name: "ECDSA", hash: "SHA-256" };
@@ -40,8 +42,9 @@ async function peer(name, wire, { sealed = false } = {}) {
         const known = devices.get(hex(signedBy));
         return Boolean(known && signature) && crypto.subtle.verify(algorithm, known.key, signature, bytes);
       },
+      removedDevice: (sender, signedBy) => removedDevices.has(hex(signedBy)) && devices.get(hex(signedBy))?.identity === hex(sender),
     },
-    verdict: async (sender, signedBy) => devices.get(hex(signedBy))?.identity === hex(sender),
+    verdict: async (sender, signedBy) => !removedDevices.has(hex(signedBy)) && devices.get(hex(signedBy))?.identity === hex(sender),
     transport: {
       announce: async (message) => { for (const other of wire.peers) if (other !== engine) await wire.deliver(other, message); },
       fetch: async (address) => { for (const other of wire.stores) { const held = await other.get(address); if (held) return held; } return null; },
@@ -1389,4 +1392,106 @@ test("media: a sealed file travels with a message, opens for members with its na
   // Redacting the message withdraws the file from every store that admits the redaction.
   await ada.engine.redact(room, sent);
   assert.equal(await ada.store.get(attachment.address), null);
+});
+
+test("what a removed device signed before its removal is admitted once a device in good standing builds on it", async () => {
+  const wire = direct();
+  const ada = await peer("ada lost", wire);
+  const ben = await peer("ben of the lost", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const before = await ada.engine.send(room, message("before the loss"));
+  const fromBen = await ben.engine.send(room, message("from Ben"));
+  const first = await ada.engine.send(room, message("nothing built on this"));
+  const second = await ada.engine.send(room, message("nor on this, which cites the one before"));
+  const kept = ben.engine.eventsOf(room);
+  assert.equal(kept.length, 6);
+
+  // Ada's device is removed, as a recovery removes every other device. Her new device has seen nothing.
+  removedDevices.add(hex(ada.device));
+  const again = await peer("ada recovered", direct(), { as: "ada lost" });
+  for (const event of kept) await again.engine.receive(event);
+  const holds = () => again.engine.eventsOf(room).map((e) => hex(e.address));
+  // Everything a device in good standing built on is in, the removed device's own join and message among them.
+  assert.equal(holds().length, 4);
+  assert.ok(holds().includes(hex(before)) && holds().includes(hex(fromBen)));
+  assert.equal(standing(again.engine, room, ada.identity).status, 2);
+  assert.equal(standing(again.engine, room, ben.identity).status, 2);
+  // What nothing built on waits: an event of the removed device does not vouch for another of its own.
+  assert.ok(!holds().includes(hex(first)) && !holds().includes(hex(second)));
+  assert.deepEqual(await again.engine.receive(ben.engine.eventOf(room, second)), { admitted: false, reason: "device", held: true });
+
+  // Ben writes again. His event builds on the last one, which is admitted and in turn vouches for the one it cites.
+  const later = await ben.engine.send(room, message("after the recovery"));
+  assert.deepEqual(await again.engine.receive(ben.engine.eventOf(room, later)), { admitted: true, address: later });
+  assert.deepEqual(again.engine.timeline(room).events.map((e) => hex(e.address)), ben.engine.timeline(room).events.map((e) => hex(e.address)));
+
+  // And the recovered device writes where Ben reads it.
+  wire.peers.push(again.engine);
+  again.options.transport.announce = async (m) => { await ben.engine.receive(m); };
+  const mine = await again.engine.send(room, message("as Ada again"));
+  assert.ok(ben.engine.eventsOf(room).some((e) => hex(e.address) === hex(mine)));
+});
+
+test("a peer keeps what it admitted from a device that was removed later, also across a restore", async () => {
+  const wire = direct();
+  const ada = await peer("ada kept", wire);
+  const ben = await peer("ben keeps", wire);
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  const head = await ada.engine.send(room, message("a head nothing cites"));
+  removedDevices.add(hex(ada.device));
+  const reopened = ben.reopen();
+  await reopened.restore();
+  assert.deepEqual(reopened.eventsOf(room).map((e) => hex(e.address)), ben.engine.eventsOf(room).map((e) => hex(e.address)));
+  assert.ok(reopened.eventsOf(room).some((e) => hex(e.address) === hex(head)));
+  assert.equal(standing(reopened, room, ada.identity).status, 2);
+});
+
+test("a device that was never the sender's is refused, removed or not, and nothing vouches for it", async () => {
+  const wire = direct();
+  const ada = await peer("ada plain", wire);
+  const ben = await peer("ben plain", wire);
+  const eve = await peer("eve plain", direct());
+  const room = await ada.engine.createDirect(ben.identity);
+  await ben.engine.join(room);
+  // Eve signs as Ada with her own device, and has that device "removed": still refused, never held.
+  const bytes = encode({ action: ACTION.send, room, sender: ada.identity, device: eve.device, content: hash(text("forged")), parents: [...ben.engine.eventsOf(room)].slice(-1).map((e) => e.address) });
+  removedDevices.add(hex(eve.device));
+  const forged = { address: hash(bytes), bytes, signature: await eve.options.signer.sign(bytes) };
+  const answer = await ben.engine.receive(forged);
+  assert.equal(answer.admitted, false);
+  assert.equal(answer.reason, "device");
+  assert.notEqual(answer.held, true);
+});
+
+test("no host module holds text a page's import check refuses", async () => {
+  // A page loads these modules from blobs of their checked bytes and refuses one whose text, outside the allowed
+  // import lines, could be another import: `import` before a call or a template, or `from` before a quoted
+  // specifier that is not a relative path, comments and strings included (Holo Messenger's engineLoad). A plain
+  // string such as "from" followed by another string trips it, and then no page can start on that version.
+  const allowed = /^(import|export)\s*(\{[\w\s,$]*\}|\*\s*as\s+[\w$]+)\s*from\s*(["'])(\.{1,2}\/[\w./-]+\.m?js)\3;?\s*$/;
+  const past = (t, i) => {
+    for (;;) {
+      while (/\s/.test(t[i] ?? "")) i++;
+      if (t.startsWith("/*", i)) { const j = t.indexOf("*/", i + 2); i = j < 0 ? t.length : j + 2; }
+      else if (t.startsWith("//", i)) { const j = t.indexOf("\n", i); i = j < 0 ? t.length : j + 1; }
+      else return i;
+    }
+  };
+  const here = new URL(".", import.meta.url);
+  const shipped = (await readdir(here)).filter((n) => n.endsWith(".mjs") && !n.includes("test") && n !== "publish.mjs");
+  assert.ok(shipped.includes("transport.mjs") && shipped.includes("engine.mjs"));
+  const refused = [];
+  for (const name of shipped) {
+    const rest = (await readFile(new URL(name, here), "utf8")).split("\n").filter((l) => !allowed.test(l)).join("\n");
+    for (const m of rest.matchAll(/(?<![\w$.])(import|from)(?![\w$])/g)) {
+      const i = past(rest, m.index + m[0].length);
+      const c = rest[i] ?? "";
+      if ((m[1] === "import" && (c === "(" || c === "`")) || ((c === '"' || c === "'") && !/^\.\.?\//.test(rest.slice(i + 1)))) {
+        refused.push(`${name}: ${rest.slice(Math.max(0, m.index - 40), m.index + 40).replace(/\s+/g, " ")}`);
+      }
+    }
+  }
+  assert.deepEqual(refused, []);
 });

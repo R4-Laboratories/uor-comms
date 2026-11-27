@@ -800,6 +800,11 @@ test("two people who both reached the same person do not stay connected to each 
   assert.deepEqual(await ben.tab.evaluate(() => window.peer.transport.peers()), [ada.info.identity]);
   assert.deepEqual(await cam.tab.evaluate(() => window.peer.transport.peers()), [ada.info.identity]);
   assert.deepEqual((await ada.tab.evaluate(() => window.peer.transport.peers())).sort(), [ben.info.identity, cam.info.identity].sort());
+  // The pause on a dropped stranger ends the moment there is a reason to know them: Ben reaches for Cam, and they
+  // meet at the next hello, well inside the minute a stranger otherwise waits.
+  await ben.tab.evaluate((h) => window.reachOnly(h), cam.info.identity);
+  await ben.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), cam.info.identity, { timeout: 20_000 });
+  await cam.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), ben.info.identity, { timeout: 20_000 });
   for (const side of [ada, ben, cam]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });

@@ -120,6 +120,15 @@ export function prismSigner({ frame, verifySession, hash, store = null, now = ()
       return [...byDevice].filter(([device, address]) => !removed.has(device) && hex(sessions.get(address)?.who.identity ?? []) === identityHex)
         .map(([device]) => device).sort();
     },
+    /**
+     * Whether a device is refused because its removal was heard, not because it was never the person's:
+     * what it signed before the removal may still be admitted once vouched for (decision 25, as amended).
+     */
+    removedDevice(identity, device) {
+      const key = hex(device);
+      const entry = byDevice.has(key) && sessions.get(byDevice.get(key));
+      return removed.has(key) && Boolean(entry) && hex(entry.who.identity) === hex(identity);
+    },
     learnSession: learn,
     /** The session an event's signature names, as JSON text, so a peer passing the event on sends it first. */
     sessionFor(signature) {

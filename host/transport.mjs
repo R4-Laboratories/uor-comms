@@ -76,7 +76,7 @@ export function webrtcTransport({
   const peers = new Map(); // session id -> peer
   let topics = new Set(); // topic names heard now
   let ownTopics = new Set(); // this identity's own topics, this hour and the last
-  const strangers = new Map(); // session id -> until when its hellos go unanswered: proven, but no one this device knows
+  const strangers = new Map(); // session id -> { until, who }: its hellos go unanswered till then; proven, but no one this device knew
   let closeStream = null;
   const pending = new Map(); // request id -> resolve
   const parts = new Map(); // message id -> received parts
@@ -261,11 +261,22 @@ export function webrtcTransport({
     channel.onclose = () => drop(peer.id);
   }
 
-  const STRANGER_FOR = 60_000; // asked again after a minute, in case a room has come to be shared. Not a model rule.
-  const stranger = (from) => (strangers.get(from) ?? 0) > now();
+  const STRANGER_FOR = 60_000; // asked again after a minute. Not a model rule.
+  /** Whether this device has come to share a room with a person, or has reached for them. */
+  const nowKnown = (who) => reached.has(who)
+    || engine.rooms().some((r) => engine.members(r).some((m) => m.member === who && SHARED.has(m.status)));
+  // A stranger stops being one the moment there is a reason to know them: two people who first met on a third
+  // person's topic and then come to share a room meet at the next hello, not a minute later.
+  const stranger = (from, topic) => {
+    const s = strangers.get(from);
+    if (!s || s.until <= now()) return false;
+    if (!nowKnown(s.who) && !ownTopics.has(topic)) return true; // coming to this device's own topic is a reason too
+    strangers.delete(from);
+    return false;
+  };
 
   async function hello(topic, from) {
-    if (peers.has(from) || stranger(from)) return;
+    if (peers.has(from) || stranger(from, topic)) return;
     if (self < from) return publish(topic, { t: "hello", from: self }); // the larger id offers
     const pc = new RTCPeerConnectionClass({ iceServers });
     const peer = peerFor(from, pc, topic);
@@ -276,7 +287,7 @@ export function webrtcTransport({
   }
 
   async function answer(topic, from, sdp) {
-    if (peers.has(from) || stranger(from)) return;
+    if (peers.has(from) || stranger(from, topic)) return;
     const pc = new RTCPeerConnectionClass({ iceServers });
     const peer = peerFor(from, pc, topic);
     pc.ondatachannel = (e) => useChannel(peer, e.channel);
@@ -319,7 +330,7 @@ export function webrtcTransport({
       const who = hex(identity);
       const known = who === hex(engine.identity) || reached.has(who) || ownTopics.has(peer.topic)
         || engine.rooms().some((r) => engine.members(r).some((m) => m.member === who && SHARED.has(m.status)));
-      if (!known) { strangers.set(peer.id, now() + STRANGER_FOR); return drop(peer.id); }
+      if (!known) { strangers.set(peer.id, { until: now() + STRANGER_FOR, who }); return drop(peer.id); }
       peer.identity = who;
       setStatus();
       // What arrived before this side had checked the proof is handled now, in order.
@@ -548,8 +559,8 @@ export function webrtcTransport({
 
   // Notes to a room's moderators (host/notes.mjs, decision 37): signed by their sender's device. The book says
   // who may be handed which, so a report goes only to a member with the power to redact.
-  // One string, split: a page that pins this engine refuses a module in which that field's name stands before a
-  // quote, as a specifier would (host/test.mjs, "a page can load every engine module").
+  // Written as one string: a page that loads these modules checks their text for imports it did not expect
+  // (docs/DESIGN.md decision 11), and reads the word from followed by a quote as one, also inside a string.
   const NOTE_BYTES = "room from device about signature".split(" ");
   const noteToWire = (n) => ({ t: "note", kind: n.kind, at: n.at, text: n.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, b64(n[k])])) });
   const noteFromWire = (m) => ({ kind: Number(m.kind), at: Number(m.at), text: m.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, unb64(m[k])])) });
