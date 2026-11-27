@@ -548,7 +548,9 @@ export function webrtcTransport({
 
   // Notes to a room's moderators (host/notes.mjs, decision 37): signed by their sender's device. The book says
   // who may be handed which, so a report goes only to a member with the power to redact.
-  const NOTE_BYTES = ["room", "from", "device", "about", "signature"];
+  // One string, split: a page that pins this engine refuses a module in which that field's name stands before a
+  // quote, as a specifier would (host/test.mjs, "a page can load every engine module").
+  const NOTE_BYTES = "room from device about signature".split(" ");
   const noteToWire = (n) => ({ t: "note", kind: n.kind, at: n.at, text: n.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, b64(n[k])])) });
   const noteFromWire = (m) => ({ kind: Number(m.kind), at: Number(m.at), text: m.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, unb64(m[k])])) });
   const sendNote = (peer, n) => {

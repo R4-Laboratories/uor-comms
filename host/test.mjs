@@ -214,6 +214,40 @@ test("content version 1: the kernel reads a message, an edit and a reaction, and
   await assert.rejects(peerA.engine.send(room, text("not content")), { reason: "content" });
 });
 
+test("a page can load every engine module: no import or from stands before a quote except in a relative import line", async () => {
+  // A page that pins a version runs only bytes it checked, and refuses a module in which the word import
+  // or from, anywhere, comments and strings included, is followed by a call, a template or a quoted
+  // specifier that is not a relative path (Holo Messenger's loader, the first client). A module that fails
+  // this is published and then loads nowhere, so the rule is applied here to everything that is published.
+  const { MODULES } = await import("./publish.mjs");
+  const line = /^(import|export)\s*(\{[\w\s,$]*\}|\*\s*as\s+[\w$]+)\s*from\s*(["'])(\.{1,2}\/[\w./-]+\.m?js)\3;?\s*$/;
+  const past = (t, i) => {
+    for (;;) {
+      while (/\s/.test(t[i] ?? "")) i += 1;
+      if (t.startsWith("/*", i)) { const j = t.indexOf("*/", i + 2); i = j < 0 ? t.length : j + 2; }
+      else if (t.startsWith("//", i)) { const j = t.indexOf("\n", i); i = j < 0 ? t.length : j + 1; }
+      else return i;
+    }
+  };
+  const refused = (source) => {
+    const t = source.split("\n").filter((l) => !line.test(l)).join("\n");
+    return [...t.matchAll(/(?<![\w$.])(import|from)(?![\w$])/g)].filter((m) => {
+      const i = past(t, m.index + m[0].length);
+      const c = t[i] ?? "";
+      return (m[1] === "import" && (c === "(" || c === "`")) || ((c === '"' || c === "'") && !/^\.\.?\//.test(t.slice(i + 1)));
+    }).map((m) => t.slice(Math.max(0, m.index - 40), m.index + 30));
+  };
+  for (const name of MODULES) {
+    assert.deepEqual(refused(await readFile(new URL(name, import.meta.url), "utf8")), [], name);
+  }
+  // The rule does refuse what it is for: a list naming a field with that word, a dynamic import, a bare specifier.
+  const [word, verb] = ["fr" + "om", "imp" + "ort"];
+  assert.equal(refused(`const FIELDS = ["room", "${word}", "device"];`).length, 1);
+  assert.equal(refused(`const m = await ${verb}("./x.mjs");`).length, 1);
+  assert.equal(refused(`${verb} { x } ${word} "left-pad";`).length, 1);
+  assert.equal(refused(`${verb} { x } ${word} "./x.mjs";`).length, 0);
+});
+
 test("publishing names a version by its files and carries forward only versions that still check out", async () => {
   const { carried, manifestOf, matches } = await import("./publish.mjs");
   const one = { "a.mjs": text("one"), "room-kernel.holo": text("holo") };
