@@ -113,3 +113,12 @@ export async function open(key, bytes) {
     return null;
   }
 }
+
+/** A copy's sealed secret is at most this long: a peer keeps copies for others and must not be made to keep more. */
+export const COPY_SEALED_MAX = 4096;
+
+/**
+ * The bytes a device signs for a copy of a key its person keeps for themselves (decision 35): the key it
+ * is of, whose copy it is, the device that made it, and the secret as sealed to that person's own id.
+ */
+export const copyBytes = (c) => concat(label("uor-comms key copy v1"), c.room, u64(c.epoch), c.id, c.sender, c.device, c.owner, c.by, c.sealed);

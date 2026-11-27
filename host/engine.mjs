@@ -663,6 +663,9 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
     /**
      * Messages from others after this identity's marker, over the whole room: `count`, and `mentions`,
      * those that mention it or everyone. Read from the store only; `missing` counts content not held yet.
+     * `threads` gives, for each thread with unread messages, how many of `count` are in it, by the hex of
+     * its first message. There is one marker per room (decision 22), so reading the room to its end
+     * reads its threads too: a thread cannot stay unread behind a room that was read.
      */
     async unread(roomId) {
       const room = rooms.get(hex(roomId));
@@ -672,6 +675,7 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
       let count = 0;
       let mentions = 0;
       let missing = 0;
+      const threads = {};
       for (const event of room.order.slice(from)) {
         if (event.fields.action !== ACTION.send || room.redacted.has(hex(event.address)) || softFailed(room, event)) continue;
         if (hex(event.fields.sender) === hex(identity)) continue;
@@ -682,11 +686,12 @@ export function open({ identity, device, kernel, hash, store, signer, verdict, t
         if (content.kind === KIND.location && !readGeo(content.text)) continue;
         if ((content.kind === KIND.poll || content.kind === KIND.pollMany) && !readPoll(content.text)) continue;
         count += 1;
+        if (content.kind === KIND.thread) threads[hex(content.relates)] = (threads[hex(content.relates)] ?? 0) + 1;
         // A contact card's one mention is the person it shares, not a notice to them.
         if (content.kind === KIND.contact) continue;
         if (content.everyone || content.mentions?.some((m) => hex(m) === hex(identity))) mentions += 1;
       }
-      return { count, mentions, missing };
+      return { count, mentions, missing, threads };
     },
     /** Every marker this device holds for a room, as they travel: what the transport offers a peer. */
     receipts(roomId) {

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { blake3Hex } from "../try/vendor/prism-code/src/blake3.mjs";
 
-export const MODULES = ["content.mjs", "engine.mjs", "event.mjs", "keys.mjs", "kernel.mjs", "notes.mjs", "prism.mjs", "profiles.mjs", "seal.mjs", "store.mjs", "transport.mjs", "trust.mjs"];
+export const MODULES = ["content.mjs", "engine.mjs", "event.mjs", "keys.mjs", "kernel.mjs", "notes.mjs", "prism.mjs", "profiles.mjs", "seal.mjs", "store.mjs", "transport.mjs", "trust.mjs", "verify.mjs"];
 // The vendored X-Wing (host/vendor/noble), every file its lock names, under the same paths.
 const VENDOR = "vendor/noble/";
 const HOLO = "room-kernel.holo";

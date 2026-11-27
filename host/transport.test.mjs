@@ -133,12 +133,21 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     rendezvous,
     signer: book,
     verdict,
-    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, forward, admit,
+    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
+  // Its vault stands in for sealing to the person's own id: a key only this identity's pages derive.
+  const vaultKey = sealed ? await crypto.subtle.importKey("raw", hash(text("vault " + hex(identity))), "AES-GCM", false, ["encrypt", "decrypt"]) : null;
+  const vault = {
+    seal: async (bytes) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      return Uint8Array.from([...iv, ...new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, vaultKey, bytes))]);
+    },
+    open: async (bytes) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, vaultKey, bytes.subarray(12))),
+  };
   if (sealed) engine.keys = keyring({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device, seed: crypto.getRandomValues(new Uint8Array(32)),
-    recipients: async () => members.slice() });
+    recipients: async () => members.slice(), vault });
   // Notes to moderators: a book over this page's own view of the room. The page sets settings.asking and, in
   // window.powers, the power of whoever has some; the book's rules are tested in host/notes.test.mjs.
   if (notes) engine.notes = noteBook({ hash, signer: book, verdict: (i, d) => book.verdict(i, d), identity, device,
@@ -267,6 +276,18 @@ test("two browsers meet over the rendezvous, prove their identities, sync, forwa
   await ben.tab.waitForTimeout(2_000);
   assert.deepEqual(await typingIn(ben), []);
   assert.equal(await ben.tab.evaluate(() => window.peer.events.length), 2); // nothing typed became an event
+
+  // Presence is a choice: nobody is shown present until they say so, it is renewed while on, and off says so at once.
+  const presentAt = (side) => side.tab.evaluate(() => window.peer.transport.presentNow());
+  assert.deepEqual(await presentAt(ben), []);
+  await ada.tab.evaluate(() => window.peer.transport.presence(true));
+  await ben.tab.waitForFunction((a) => window.peer.transport.presentNow().includes(a), ada.info.identity, { timeout: 5_000 });
+  assert.deepEqual(await presentAt(ada), []); // Ben has not chosen to show himself
+  await ben.tab.waitForTimeout(2_500); // longer than a notice lasts: it was renewed
+  assert.deepEqual(await presentAt(ben), [ada.info.identity]);
+  await ada.tab.evaluate(() => window.peer.transport.presence(false));
+  await ben.tab.waitForFunction(() => window.peer.transport.presentNow().length === 0, null, { timeout: 5_000 });
+  assert.equal(await ben.tab.evaluate(() => window.peer.events.length), 2); // presence is no event either
   assert.deepEqual(await ada.tab.evaluate(() => window.peer.book.devicesOf(window.peer.hash(window.peer.text("identity ben"))).length), 1);
 
   // Cam accepts only Ada's link. Once Ada announces Cam as a member, she introduces Ben to Cam and Cam to Ben
@@ -695,6 +716,18 @@ test("sealed with Prism ID: a key wrapped to a member is relayed to it by a memb
     if (!opened) await new Promise((r) => setTimeout(r, 250));
   }
   assert.equal(opened, "only for members");
+  // Copies (decision 35): Cy's own copy of its key, and Ana's copy of the same key, each reach the other
+  // through Bo, who keeps both to pass on and opens neither.
+  const copyOwners = (side) => side.tab.evaluate(() => window.peer.engine.keys.copiesOf(window.peer.room).map((c) => window.peer.hex(c.owner)).sort());
+  const all = [ana.info.identity, bo.info.identity, cy.info.identity].sort();
+  for (const side of [ana, bo, cy]) {
+    let owners = [];
+    for (const until = Date.now() + 15_000; owners.length < 3 && Date.now() < until;) {
+      owners = await copyOwners(side);
+      if (owners.length < 3) await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.deepEqual(owners, all);
+  }
   for (const side of [ana, bo, cy]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });

@@ -802,6 +802,10 @@ test("rows: an emote, a contact card and a location are listed with their kind; 
     assert.deepEqual(thread.messages.map((m) => [hex(m.address), m.text, hex(m.thread), m.replyTo]),
       [[hex(first), "yes", hex(root), null], [hex(second), "when?", hex(root), null]]);
     assert.equal(thread.messages[1].edited !== null, true);
+    // A thread message and an emote have versions, as a message does; a contact card does not.
+    assert.deepEqual((await side.engine.versions(room, second)).map((v) => v.text), ["whne?", "when?"]);
+    assert.deepEqual((await side.engine.versions(room, wave)).map((v) => v.text), ["waves"]);
+    await assert.rejects(side.engine.versions(room, card), { reason: "unknown event" });
     assert.deepEqual(thread.messages[1].reactions, { "+1": [hex(ben.identity)] });
     assert.deepEqual([thread.hasMore, thread.missing], [false, 0]);
     const page = await side.engine.messages(room, { thread: root, limit: 1 });
@@ -811,7 +815,11 @@ test("rows: an emote, a contact card and a location are listed with their kind; 
     await assert.rejects(side.engine.messages(room, { thread: hash(text("nothing")) }), { reason: "unknown event" });
   }
   // A contact card names a person; it is not a mention of them. A thread message counts as unread.
-  assert.deepEqual(await ben.engine.unread(room), { count: 3, mentions: 0, missing: 0 });
+  assert.deepEqual(await ben.engine.unread(room), { count: 3, mentions: 0, missing: 0, threads: { [hex(root)]: 1 } });
+  // One marker per room: reading the room to its end reads the thread too.
+  const newest = ben.engine.timeline(room, { limit: 1 }).events[0].address;
+  await ben.engine.markRead(room, newest);
+  assert.deepEqual(await ben.engine.unread(room), { count: 0, mentions: 0, missing: 0, threads: {} });
 });
 
 test("pins: whoever may send pins and unpins; the last of the two decides for each message, a redacted pin counts for nothing, and a redacted message is not listed", async () => {
@@ -1135,12 +1143,12 @@ test("read markers: signed, forward only, read by every member; unread and menti
   const two = await say({ text: "two" });
   const three = await say({ text: "for ben", mentions: [ben.identity] });
   for (const e of ben.engine.timeline(room).events) if (e.action === ACTION.send) await ben.engine.content(e.content);
-  assert.deepEqual(await ben.engine.unread(room), { count: 3, mentions: 1, missing: 0 });
+  assert.deepEqual(await ben.engine.unread(room), { count: 3, mentions: 1, missing: 0, threads: {} });
   assert.equal(await ben.engine.markRead(room, two), true);
   assert.deepEqual(ada.engine.readers(room, one), [hex(ben.identity)]);
   assert.deepEqual(ada.engine.readers(room, two), [hex(ben.identity)]);
   assert.deepEqual(ada.engine.readers(room, three), []);
-  assert.deepEqual(await ben.engine.unread(room), { count: 1, mentions: 1, missing: 0 });
+  assert.deepEqual(await ben.engine.unread(room), { count: 1, mentions: 1, missing: 0, threads: {} });
   // A marker never moves back.
   assert.equal(await ben.engine.markRead(room, one), false);
   // A receipt signed by another identity's device, or by someone the room does not list, is refused.
@@ -1150,12 +1158,12 @@ test("read markers: signed, forward only, read by every member; unread and menti
   // With receipts off the marker moves here, and nobody else hears it.
   ben.engine.sendReceipts(false);
   assert.equal(await ben.engine.markRead(room, three), true);
-  assert.deepEqual(await ben.engine.unread(room), { count: 0, mentions: 0, missing: 0 });
+  assert.deepEqual(await ben.engine.unread(room), { count: 0, mentions: 0, missing: 0, threads: {} });
   assert.deepEqual(ada.engine.readers(room, three), []);
   // Reopened on the same store, Ben's own marker is still there.
   const again = ben.reopen();
   await again.restore();
-  assert.deepEqual(await again.unread(room), { count: 0, mentions: 0, missing: 0 });
+  assert.deepEqual(await again.unread(room), { count: 0, mentions: 0, missing: 0, threads: {} });
 });
 
 test("a receipt for an event not held yet waits for it", async () => {
@@ -1219,7 +1227,7 @@ test("soft-fail: a banned member's message written as the ban was is hidden on e
   await ben.engine.join(room);
   await ben.engine.send(room, message("after the unban"));
   for (const side of [ada, ben]) assert.deepEqual(await texts(side), ["seen before the ban", "after the unban"]);
-  assert.deepEqual(await ada.engine.unread(room), { count: 2, mentions: 0, missing: 0 });
+  assert.deepEqual(await ada.engine.unread(room), { count: 2, mentions: 0, missing: 0, threads: {} });
 });
 
 test("sealed: members read each other's messages; a removed member reads none after, a joiner none before, and unsealed content is refused", async () => {
