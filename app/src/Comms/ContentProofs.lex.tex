@@ -287,7 +287,7 @@ theorem{
 theorem{
   name: aKnownKindOfVersionOneIsNotNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((kind <=? 9) && (Comms.Content::newer version kind))) = false),
+  statement: (((version =? 1) && ((kind <=? 13) && (Comms.Content::newer version kind))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Quot.sound, propext]
 }
@@ -311,7 +311,7 @@ theorem{
 theorem{
   name: anUnknownKindOfVersionOneIsNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((9 <? kind) && (not (Comms.Content::newer version kind)))) = false),
+  statement: (((version =? 1) && ((13 <? kind) && (not (Comms.Content::newer version kind)))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -472,9 +472,9 @@ theorem{
 }
 
 theorem{
-  name: onlyAPinOrAnUnpinIsAMark,
+  name: onlyAPinAnUnpinOrAPollEndIsAMark,
   parameters: [version : Nat, kind : Nat, relates : Nat],
-  statement: ((((kind <? 8) || (9 <? kind)) && (Comms.Content::markAllowed version kind relates)) = false),
+  statement: ((((kind <? 8) || ((9 <? kind) && (not (kind =? 13)))) && (Comms.Content::markAllowed version kind relates)) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::markAllowed]},
   axioms: [Quot.sound, propext]
 }
@@ -492,6 +492,91 @@ theorem{
   parameters: [version : Nat, kind : Nat, relates : Nat],
   statement: (((Comms.Content::newer version kind) && (Comms.Content::markAllowed version kind relates)) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::markAllowed, Comms.Content::newer]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: onlyKindsTenAndElevenArePolls,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: ((((kind <? 10) || (11 <? kind)) && (Comms.Content::pollAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::pollAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aPollIsVersionOne,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((not (version =? 1)) && (Comms.Content::pollAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::pollAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aPollHasTextAnswersNothingAndCarriesNoAttachment,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((((textLength =? 0) || (0 <? relates)) || (0 <? attachments)) && (Comms.Content::pollAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::pollAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aPollKeepsTheLimitsOfAMessage,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((((4096 <? textLength) || (50 <? mentions)) || ((1 <? forwarded) || (1 <? everyone))) && (Comms.Content::pollAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::pollAllowed]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: newerContentIsNeverReadAsAPoll,
+  parameters: [
+    version : Nat,
+    kind : Nat,
+    relates : Nat,
+    forwarded : Nat,
+    everyone : Nat,
+    mentions : Nat,
+    textLength : Nat,
+    attachments : Nat
+  ],
+  statement: (((Comms.Content::newer version kind) && (Comms.Content::pollAllowed version kind relates forwarded everyone mentions textLength attachments)) = false),
+  proof: linear_arithmetic{definitions: [Comms.Content::newer, Comms.Content::pollAllowed]},
   axioms: [Quot.sound, propext]
 }
 \end{semanticmodule}
