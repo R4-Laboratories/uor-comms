@@ -1,7 +1,7 @@
 // Two peers, one kernel holo, no network: each peer's announce is handed to the other's receive.
 // Run with the holo to test against:  HOLO=<path to Room kernel.holo> node --test host/test.mjs
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 
 import { blake3 } from "../try/vendor/prism-code/src/blake3.mjs";
@@ -1429,4 +1429,35 @@ test("a device that was never the sender's is refused, removed or not, and nothi
   assert.equal(answer.admitted, false);
   assert.equal(answer.reason, "device");
   assert.notEqual(answer.held, true);
+});
+
+test("no host module holds text a page's import check refuses", async () => {
+  // A page loads these modules from blobs of their checked bytes and refuses one whose text, outside the allowed
+  // import lines, could be another import: `import` before a call or a template, or `from` before a quoted
+  // specifier that is not a relative path, comments and strings included (Holo Messenger's engineLoad). A plain
+  // string such as "from" followed by another string trips it, and then no page can start on that version.
+  const allowed = /^(import|export)\s*(\{[\w\s,$]*\}|\*\s*as\s+[\w$]+)\s*from\s*(["'])(\.{1,2}\/[\w./-]+\.m?js)\3;?\s*$/;
+  const past = (t, i) => {
+    for (;;) {
+      while (/\s/.test(t[i] ?? "")) i++;
+      if (t.startsWith("/*", i)) { const j = t.indexOf("*/", i + 2); i = j < 0 ? t.length : j + 2; }
+      else if (t.startsWith("//", i)) { const j = t.indexOf("\n", i); i = j < 0 ? t.length : j + 1; }
+      else return i;
+    }
+  };
+  const here = new URL(".", import.meta.url);
+  const shipped = (await readdir(here)).filter((n) => n.endsWith(".mjs") && !n.includes("test") && n !== "publish.mjs");
+  assert.ok(shipped.includes("transport.mjs") && shipped.includes("engine.mjs"));
+  const refused = [];
+  for (const name of shipped) {
+    const rest = (await readFile(new URL(name, here), "utf8")).split("\n").filter((l) => !allowed.test(l)).join("\n");
+    for (const m of rest.matchAll(/(?<![\w$.])(import|from)(?![\w$])/g)) {
+      const i = past(rest, m.index + m[0].length);
+      const c = rest[i] ?? "";
+      if ((m[1] === "import" && (c === "(" || c === "`")) || ((c === '"' || c === "'") && !/^\.\.?\//.test(rest.slice(i + 1)))) {
+        refused.push(`${name}: ${rest.slice(Math.max(0, m.index - 40), m.index + 40).replace(/\s+/g, " ")}`);
+      }
+    }
+  }
+  assert.deepEqual(refused, []);
 });
