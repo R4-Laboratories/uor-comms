@@ -287,7 +287,7 @@ theorem{
 theorem{
   name: aKnownKindOfVersionOneIsNotNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((kind <=? 13) && (Comms.Content::newer version kind))) = false),
+  statement: (((version =? 1) && ((kind <=? 15) && (Comms.Content::newer version kind))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Quot.sound, propext]
 }
@@ -311,7 +311,7 @@ theorem{
 theorem{
   name: anUnknownKindOfVersionOneIsNewer,
   parameters: [version : Nat, kind : Nat],
-  statement: (((version =? 1) && ((13 <? kind) && (not (Comms.Content::newer version kind)))) = false),
+  statement: (((version =? 1) && ((15 <? kind) && (not (Comms.Content::newer version kind)))) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::newer]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -472,9 +472,9 @@ theorem{
 }
 
 theorem{
-  name: onlyAPinAnUnpinOrAPollEndIsAMark,
+  name: onlyKindsEightNineAndThirteenToFifteenAreMarks,
   parameters: [version : Nat, kind : Nat, relates : Nat],
-  statement: ((((kind <? 8) || ((9 <? kind) && (not (kind =? 13)))) && (Comms.Content::markAllowed version kind relates)) = false),
+  statement: ((((kind <? 8) || (((9 <? kind) && (kind <? 13)) || (15 <? kind))) && (Comms.Content::markAllowed version kind relates)) = false),
   proof: linear_arithmetic{definitions: [Comms.Content::markAllowed]},
   axioms: [Quot.sound, propext]
 }

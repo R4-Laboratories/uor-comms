@@ -5,11 +5,12 @@
 // Layout, every number big-endian:
 //   version 1 byte (1) | kind 1 byte (1 message, 2 edit, 3 reaction, 4 emote, 5 thread message,
 //   6 contact card, 7 location, 8 pin, 9 unpin, 10 poll with one answer, 11 poll with many, 12 vote,
-//   13 end of a poll) | sent 8 bytes (ms since 1970)
+//   13 end of a poll, 14 lists a room, 15 unlists a room) | sent 8 bytes (ms since 1970)
 //   relates 1 byte (0 or 1) | the related event's address, 32 bytes, only when relates is 1
 //   kind 3 or 12: key length 1 byte (1 to 32) | key bytes. A vote (12) names its poll, and its key is the
 //                 numbers of the options chosen, from 1, ascending, with commas: `2` or `1,3`
 //   kind 8, 9 or 13: nothing more: a pin, an unpin and the end of a poll name their message and say nothing else
+//   kind 14 or 15: nothing more either: in a space, the address named is a room's, listed or unlisted
 //   kind 10 or 11: laid out as a message; the text is the question and then 2 to 12 options, one a line;
 //   a poll answers no message and carries no attachment
 //   kinds 1, 2 and 4 to 7, one layout: a thread message (5) names its thread's first message; a contact
@@ -23,10 +24,10 @@
 //                  2 audio, 3 file) | width 4 | height 4 | duration 4 (ms) | thumbnail address 32 (zero: none)
 // Nothing follows.
 
-export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3, emote: 4, thread: 5, contact: 6, location: 7, pin: 8, unpin: 9, poll: 10, pollMany: 11, vote: 12, pollEnd: 13 });
+export const KIND = Object.freeze({ message: 1, edit: 2, reaction: 3, emote: 4, thread: 5, contact: 6, location: 7, pin: 8, unpin: 9, poll: 10, pollMany: 11, vote: 12, pollEnd: 13, lists: 14, unlists: 15 });
 /** The kinds a page shows as a row: a message and the kinds laid out like one. An edit and a reaction change a row; a pin and an unpin mark one. */
 export const ROWS = Object.freeze([KIND.message, KIND.emote, KIND.thread, KIND.contact, KIND.location, KIND.poll, KIND.pollMany]);
-const MARKS = Object.freeze([KIND.pin, KIND.unpin, KIND.pollEnd]);
+const MARKS = Object.freeze([KIND.pin, KIND.unpin, KIND.pollEnd, KIND.lists, KIND.unlists]);
 const KEYED = Object.freeze([KIND.reaction, KIND.vote]);
 export const POLL_OPTIONS_MIN = 2;
 export const POLL_OPTIONS_MAX = 12;

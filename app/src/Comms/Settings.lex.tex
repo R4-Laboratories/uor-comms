@@ -10,7 +10,7 @@ definition{
   name: known,
   parameters: [key : Nat],
   result: Bool,
-  body: ((key <=? 5) || ((12 <=? key) && (key <=? 17)))
+  body: ((key <=? 8) || ((12 <=? key) && (key <=? 17)))
 }
 
 definition{
@@ -26,7 +26,7 @@ definition{
   name: valueFits,
   parameters: [key : Nat, value : Nat, contentZero : Nat, senderPower : Nat],
   result: Bool,
-  body: (((key <=? 2) && (value =? 0)) || ((2 <? key) && ((contentZero =? 1) && (((key =? 3) && (value <=? 1)) || ((not (key =? 3)) && (value <=? senderPower))))))
+  body: ((((key <=? 2) || (key =? 8)) && (value =? 0)) || (((2 <? key) && (not (key =? 8))) && ((contentZero =? 1) && ((((key =? 3) && (value <=? 2)) || (((key =? 6) || (key =? 7)) && (value <=? 1))) || ((not ((key =? 3) || ((key =? 6) || (key =? 7)))) && (value <=? senderPower))))))
 }
 
 definition{

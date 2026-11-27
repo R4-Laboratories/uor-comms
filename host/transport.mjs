@@ -69,7 +69,7 @@ export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.
 export function webrtcTransport({
   rendezvous, signer, verdict, hash, store,
   RTCPeerConnectionClass = globalThis.RTCPeerConnection,
-  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, forward = false, now = () => Date.now(),
+  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, forward = false, admit = false, now = () => Date.now(),
   random = (n) => crypto.getRandomValues(new Uint8Array(n)),
 }) {
   const self = hex(random(16));
@@ -91,6 +91,9 @@ export function webrtcTransport({
   // Whether this device forwards content for members with no direct path to its holder: the person's
   // consent (`Comms.Reach::mayForward` needs it), off unless given.
   let forwarding = Boolean(forward);
+  // Whether this device invites, in its person's name, a member of the space a room names who asks to be
+  // let in (decision 36). Sending an event for someone needs their consent: off unless given.
+  let admitting = Boolean(admit);
   // Typing (item 12): never stored or ordered. A notice lasts `typingFor` unless renewed.
   const typists = new Map(); // room hex -> Map(identity hex -> timer)
   const typingListeners = new Set();
@@ -309,10 +312,18 @@ export function webrtcTransport({
       for (const r of engine.profiles?.records() ?? []) if (hex(r.identity) === hex(engine.identity) || sharesWith(peer, hex(r.identity))) sendProfile(peer, r);
       for (const data of peer.early.splice(0)) await onPeerMessage(peer, data);
       for (const room of engine.rooms()) offerRoom(peer, room);
+      // Notes (decision 37): each one this person may be handed, an asker's own ask included.
+      for (const room of engine.notes?.rooms() ?? []) for (const n of await engine.notes.notesFor(room, identity)) sendNote(peer, n);
       return;
     }
     if (!peer.identity) { peer.early.push(data); return; } // held until the proof is checked
     // A Prism ID session checks itself, so it is taken from any proven peer, before the events after it.
+    if (message.t === "note") {
+      await peer.judging;
+      peer.judging = engine.notes?.receive(noteFromWire(message));
+      await peer.judging; // a note that was new here is passed on by the book's listener
+      return;
+    }
     if (message.t === "profile") {
       await peer.judging;
       const record = profileFromWire(message);
@@ -395,9 +406,18 @@ export function webrtcTransport({
       const seen = engine.rooms().some((r) => hex(r) === hex(room)) ? await engine.preview?.(room) : null;
       if (seen) peer.previewing.set(hex(room), seen.picture);
       return send(peer, { t: "previewed", id: message.id, preview: seen && { name: seen.name ? b64(seen.name) : null,
-        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open } });
+        picture: seen.picture ? b64(seen.picture) : null, members: seen.members, open: seen.open, asking: Boolean(seen.asking), space: Boolean(seen.space) } });
     }
     if (message.t === "previewed") return pending.get(message.id)?.(message.preview);
+    // Asking to be let into a room as a member of the space it names: the engine decides and invites.
+    if (message.t === "admit") {
+      let ok = false;
+      try {
+        ok = admitting && Boolean(await engine.admitFromSpace?.(unb64(message.room), unhexId(peer.identity)));
+      } catch { /* refused by the kernel, or the room moved on: the asker hears no */ }
+      return send(peer, { t: "admitted", id: message.id, ok });
+    }
+    if (message.t === "admitted") return pending.get(message.id)?.(message.ok === true);
     // Asking to hold an open room, to join it: refused unless the room is open now.
     if (message.t === "hold") {
       const room = unb64(message.room);
@@ -491,6 +511,18 @@ export function webrtcTransport({
     send(peer, wrapToWire(w));
   };
 
+  // Notes to a room's moderators (host/notes.mjs, decision 37): signed by their sender's device. The book says
+  // who may be handed which, so a report goes only to a member with the power to redact.
+  const NOTE_BYTES = ["room", "from", "device", "about", "signature"];
+  const noteToWire = (n) => ({ t: "note", kind: n.kind, at: n.at, text: n.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, b64(n[k])])) });
+  const noteFromWire = (m) => ({ kind: Number(m.kind), at: Number(m.at), text: m.text, ...Object.fromEntries(NOTE_BYTES.map((k) => [k, unb64(m[k])])) });
+  const sendNote = (peer, n) => {
+    const key = "note " + hex(n.signature);
+    if (peer.sessions.has(key)) return;
+    peer.sessions.add(key);
+    sendSession(peer, n.signature);
+    send(peer, noteToWire(n));
+  };
   // Profiles (host/profiles.mjs, decision 31): public, signed by a device of the person, passed on like records.
   const profileToWire = (r) => ({ t: "profile", identity: b64(r.identity), device: b64(r.device), counter: r.counter, name: r.name,
     picture: r.picture ? b64(r.picture) : null, signature: b64(r.signature) });
@@ -576,6 +608,11 @@ export function webrtcTransport({
       engine = api;
       // A wrap made here or received goes on to every connected peer that may see its room.
       engine.keys?.onWrap((w) => { for (const peer of peers.values()) sendWrap(peer, w); refreshTopics(); });
+      engine.notes?.onNote(async (n) => {
+        for (const peer of peers.values()) {
+          if (peer.identity && (await engine.notes.notesFor(n.room, unhexId(peer.identity))).includes(n)) sendNote(peer, n);
+        }
+      });
       engine.profiles?.onProfile((r) => {
         const own = hex(r.identity) === hex(engine.identity);
         for (const peer of peers.values()) if (peer.identity && (own || sharesWith(peer, hex(r.identity)))) sendProfile(peer, r);
@@ -670,7 +707,7 @@ export function webrtcTransport({
           const id = hex(random(8));
           ids.push(id);
           pending.set(id, (p) => {
-            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open }); }
+            if (p) { clearTimeout(timeout); finish({ name: p.name ? unb64(p.name) : null, picture: p.picture ? unb64(p.picture) : null, members: p.members, open: p.open, asking: p.asking === true, space: p.space === true }); }
             else if (--open === 0) { clearTimeout(timeout); finish(null); }
           });
           send(peer, { t: "preview", id, room: b64(room) });
@@ -686,6 +723,32 @@ export function webrtcTransport({
     },
     /** Gives or withdraws this person's consent to forward content for members with no direct path. */
     forwarding(on) { forwarding = Boolean(on); },
+    /**
+     * Gives or withdraws this person's consent to invite, in their name, a member of the space a room names
+     * who asks to be let in (`engine.admitFromSpace`).
+     */
+    admitting(on) { admitting = Boolean(on); },
+    /**
+     * Asks connected peers to let this person into a room as a member of the space it names (decision 36).
+     * True once a peer says it invited; false when none does in five seconds. The invitation then arrives
+     * as any other, with the room, and `engine.join` answers it.
+     */
+    askIn(room) {
+      const ready = [...peers.values()].filter((p) => p.identity);
+      if (!ready.length) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const ids = [];
+        let open = ready.length;
+        const finish = (v) => { clearTimeout(timeout); for (const id of ids) pending.delete(id); resolve(v); };
+        const timeout = setTimeout(() => finish(false), 5_000);
+        for (const peer of ready) {
+          const id = hex(random(8));
+          ids.push(id);
+          pending.set(id, (ok) => { if (ok) finish(true); else if (--open === 0) finish(false); });
+          send(peer, { t: "admit", id, room: b64(room) });
+        }
+      });
+    },
     /** Meets a person by identity though no room is shared yet: after accepting their invite. */
     reach(identity) {
       reached.add(hex(identity));

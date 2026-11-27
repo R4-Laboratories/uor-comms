@@ -125,7 +125,7 @@ statement = "An event is folded after every parent: its depth is one more than i
 id = "RK-16"
 level = "build"
 suite = "room"
-statement = "Message content version 1 is read only in its one form: a message, an edit, a reaction, an emote, a thread message, a contact card, a location, a pin, an unpin, a poll with one answer or with many, a vote or the end of a poll; an edit, a reaction, a thread message, a pin, an unpin, a vote and the end of a poll name the event they concern, and a pin, an unpin and the end of a poll say nothing more; a vote carries a key as a reaction does; a poll has text, answers no message and carries no attachment; a contact card names exactly one person and a location nobody, each has text, and neither answers a message or carries an attachment; text has 0 to 4,096 bytes with no NUL and no carriage return, none only beside an attachment; at most four attachments, none in an edit, each of 1 byte to 25 MB; at most 50 mentions in ascending order; a reaction key of 1 to 32 bytes without whitespace; no attachment until the cipher exists; nothing after; content of a newer version, or of version 1 with an unknown kind, is answered unknown and never read as version 1"
+statement = "Message content version 1 is read only in its one form: a message, an edit, a reaction, an emote, a thread message, a contact card, a location, a pin, an unpin, a poll with one answer or with many, a vote, the end of a poll, or the listing or unlisting of a room; an edit, a reaction, a thread message, a pin, an unpin, a vote and the end of a poll name the event they concern, a listing and an unlisting name a room, and a pin, an unpin, the end of a poll, a listing and an unlisting say nothing more; a vote carries a key as a reaction does; a poll has text, answers no message and carries no attachment; a contact card names exactly one person and a location nobody, each has text, and neither answers a message or carries an attachment; text has 0 to 4,096 bytes with no NUL and no carriage return, none only beside an attachment; at most four attachments, none in an edit, each of 1 byte to 25 MB; at most 50 mentions in ascending order; a reaction key of 1 to 32 bytes without whitespace; no attachment until the cipher exists; nothing after; content of a newer version, or of version 1 with an unknown kind, is answered unknown and never read as version 1"
 
 [[id]]
 id = "RK-17"
@@ -137,7 +137,7 @@ statement = "The engine offers a member exactly the actions it admits, holds an 
 id = "RK-18"
 level = "build"
 suite = "room"
-statement = "Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only or open; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50"
+statement = "Room settings change by event: only a joined member with the power to change settings changes one, never to a power above their own; who may join is invited-only, open or by asking, history is shared with members who join later or is not, a room is a space or is not, and the space whose members may join is named by address; a direct room changes only its name, description and picture; a refused change keeps the value; a setting never changed keeps its default, and every default is 0 or 50"
 
 [[id]]
 id = "FR-01"
