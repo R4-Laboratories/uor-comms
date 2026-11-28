@@ -133,7 +133,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     rendezvous,
     signer: book,
     verdict,
-    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
+    hash, store, helloEvery: 500, pauseAtLeast: 1_000, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.

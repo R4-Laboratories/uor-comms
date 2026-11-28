@@ -73,7 +73,7 @@ export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.
 export function webrtcTransport({
   rendezvous, signer, verdict, hash, store,
   RTCPeerConnectionClass = globalThis.RTCPeerConnection,
-  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, presentFor = 60_000, forward = false, admit = false, now = () => Date.now(),
+  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, presentFor = 60_000, pauseAtLeast = 30_000, forward = false, admit = false, now = () => Date.now(),
   random = (n) => crypto.getRandomValues(new Uint8Array(n)),
 }) {
   const self = hex(random(16));
@@ -91,7 +91,6 @@ export function webrtcTransport({
   let helloGap = helloEvery; // the gap before the next round of hellos: doubles while nothing changes
   let pausedUntil = 0; // after a 429 from the rendezvous, nothing is published until then
   const HELLO_MAX = 120_000; // the longest gap between rounds. Not a model rule.
-  const PAUSE_MIN = 30_000; // the shortest pause after a 429. Not a model rule.
   let status = "offline";
   let stopped = false;
   const delivered = new Set(); // addresses a proven peer holds or was sent over an open channel
@@ -224,7 +223,7 @@ export function webrtcTransport({
       const count = Math.ceil(text.length / PART);
       for (let i = 0; i < count; i++) await rendezvous.publish(topic, JSON.stringify({ t: "part", id, i, count, text: text.slice(i * PART, (i + 1) * PART) }));
     } catch (error) {
-      if (error?.status === 429) pausedUntil = now() + Math.max(PAUSE_MIN, error.retryAfter * 1000);
+      if (error?.status === 429) pausedUntil = now() + Math.max(pauseAtLeast, error.retryAfter * 1000); // `pauseAtLeast`: 30 s by default. Not a model rule.
       throw error;
     }
   }
