@@ -79,6 +79,16 @@ export async function publish({ site, holo, live, commit, fetcher = fetch }) {
     const response = await fetcher(new URL(path, live)).catch(() => null);
     return response?.ok ? new Uint8Array(await response.arrayBuffer()) : null;
   };
+  // A version already live keeps the manifest it was published with: the same files from a later commit
+  // are the same version, and rewriting its commit would break every page that pins the version and its
+  // commit together (it did, from #68, whose files were #67's).
+  const live0 = await get(`engine/${current.manifest.version}/manifest.json`);
+  if (live0) {
+    try {
+      const kept = JSON.parse(new TextDecoder().decode(live0));
+      if (matches(kept, files)) current.manifest = kept;
+    } catch { /* not a manifest: this run's stands */ }
+  }
   const versions = [current, ...(await carried(get, current.manifest.version))];
   for (const version of versions) await write(site, version);
   const index = { latest: current.manifest.version, versions: versions.map((v) => v.manifest.version) };
