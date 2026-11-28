@@ -1495,3 +1495,29 @@ test("no host module holds text a page's import check refuses", async () => {
   }
   assert.deepEqual(refused, []);
 });
+
+test("publishing the same files from a later commit keeps the version's manifest, commit and all", async () => {
+  const { publish } = await import("./publish.mjs");
+  const { mkdtemp, writeFile: put, readFile: get } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join: at } = await import("node:path");
+  const dir = await mkdtemp(at(tmpdir(), "publish-"));
+  const holo = at(dir, "kernel.holo");
+  await put(holo, "a kernel");
+  const first = at(dir, "first"), second = at(dir, "second");
+  const index = await publish({ site: first, holo, live: "https://example.invalid/", commit: "a04d62e", fetcher: async () => ({ ok: false }) });
+  // The second run sees the first live, as the site serves it.
+  const served = async (url) => {
+    const path = new URL(url).pathname.slice(1);
+    try { const bytes = await get(at(first, path)); return { ok: true, arrayBuffer: async () => bytes }; } catch { return { ok: false }; }
+  };
+  const again = await publish({ site: second, holo, live: "https://example.invalid/", commit: "cb16cd8", fetcher: served });
+  assert.equal(again.latest, index.latest);
+  const manifest = JSON.parse(await get(at(second, "engine", index.latest, "manifest.json"), "utf8"));
+  assert.equal(manifest.commit, "a04d62e"); // not rewritten to the later commit
+  // Different files are a new version, with the new commit.
+  await put(holo, "another kernel");
+  const third = await publish({ site: at(dir, "third"), holo, live: "https://example.invalid/", commit: "d00d", fetcher: served });
+  assert.notEqual(third.latest, index.latest);
+  assert.equal(JSON.parse(await get(at(dir, "third", "engine", third.latest, "manifest.json"), "utf8")).commit, "d00d");
+});
