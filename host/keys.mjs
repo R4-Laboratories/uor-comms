@@ -157,6 +157,11 @@ export function keyring({ hash, signer, verdict, identity, device, seed, recipie
      * What a room's meeting topics are derived from in an epoch: one seed per secret held for it, the BLAKE3
      * of a label and the secret, so the topic names no key id that sealed content shows.
      */
+    /** This sender's own seed for a room's epoch, where it says hello; null until its secret is made. */
+    ownTopicSeed(room, epoch) {
+      const key = own.get(`${hex(room)}/${epoch}`);
+      return key ? hash(new Uint8Array([...encoder.encode("uor-comms topic v1"), ...key.secret])) : null;
+    },
     topicSeeds(room, epoch) {
       return [...keys.values()].filter((k) => hex(k.room) === hex(room) && k.epoch === epoch)
         .map((k) => hash(new Uint8Array([...encoder.encode("uor-comms topic v1"), ...k.secret])))

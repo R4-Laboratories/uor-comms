@@ -51,7 +51,11 @@ export function topicFor(hash, kind, id, hour) {
 export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.fetch, EventSourceClass = globalThis.EventSource } = {}) {
   const root = base.endsWith("/") ? base : base + "/";
   return {
-    publish: (topic, text) => fetcher(root + topic, { method: "POST", body: text }).then(() => undefined),
+    // ntfy.sh answers 429 once an address has asked too often (a short burst, then about one request every
+    // five seconds): the transport is told, with how long to wait, so it pauses rather than asks again.
+    publish: (topic, text) => fetcher(root + topic, { method: "POST", body: text }).then((response) => {
+      if (response?.status === 429) throw Object.assign(new Error("rate limited"), { status: 429, retryAfter: Number(response.headers?.get?.("retry-after")) || 0 });
+    }),
     /** One stream for every topic (ntfy takes a comma-separated list), so a page holds one connection. */
     subscribe(topics, handler) {
       const source = new EventSourceClass(root + topics.join(",") + "/sse");
@@ -69,7 +73,7 @@ export function ntfyRendezvous({ base = "https://ntfy.sh", fetcher = globalThis.
 export function webrtcTransport({
   rendezvous, signer, verdict, hash, store,
   RTCPeerConnectionClass = globalThis.RTCPeerConnection,
-  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, presentFor = 60_000, forward = false, admit = false, now = () => Date.now(),
+  iceServers = PUBLIC_STUN, helloEvery = 10_000, setupWithin = 15_000, typingFor = 6_000, presentFor = 60_000, pauseAtLeast = 30_000, forward = false, admit = false, now = () => Date.now(),
   random = (n) => crypto.getRandomValues(new Uint8Array(n)),
 }) {
   const self = hex(random(16));
@@ -83,6 +87,10 @@ export function webrtcTransport({
   const statusListeners = new Set();
   let engine = null;
   let timer = null;
+  let started = false;
+  let helloGap = helloEvery; // the gap before the next round of hellos: doubles while nothing changes
+  let pausedUntil = 0; // after a 429 from the rendezvous, nothing is published until then
+  const HELLO_MAX = 120_000; // the longest gap between rounds. Not a model rule.
   let status = "offline";
   let stopped = false;
   const delivered = new Set(); // addresses a proven peer holds or was sent over an open channel
@@ -205,12 +213,19 @@ export function webrtcTransport({
     mark(peer, key);
   };
 
+  /** Publishes on the rendezvous, unless a 429 asked to wait; a 429 pauses every publish for its wait, at least 30 s. */
   async function publish(topic, message) {
+    if (now() < pausedUntil) throw new Error("rendezvous paused");
     const text = JSON.stringify(message);
-    if (text.length <= PART) return rendezvous.publish(topic, text);
-    const id = hex(random(8));
-    const count = Math.ceil(text.length / PART);
-    for (let i = 0; i < count; i++) await rendezvous.publish(topic, JSON.stringify({ t: "part", id, i, count, text: text.slice(i * PART, (i + 1) * PART) }));
+    try {
+      if (text.length <= PART) return await rendezvous.publish(topic, text);
+      const id = hex(random(8));
+      const count = Math.ceil(text.length / PART);
+      for (let i = 0; i < count; i++) await rendezvous.publish(topic, JSON.stringify({ t: "part", id, i, count, text: text.slice(i * PART, (i + 1) * PART) }));
+    } catch (error) {
+      if (error?.status === 429) pausedUntil = now() + Math.max(pauseAtLeast, error.retryAfter * 1000); // `pauseAtLeast`: 30 s by default. Not a model rule.
+      throw error;
+    }
   }
 
   function onSignal(topic, text) {
@@ -303,6 +318,7 @@ export function webrtcTransport({
     peers.delete(id);
     try { peer.pc.close(); } catch { /* already closed */ }
     setStatus();
+    if (peer.identity) hurry(); // someone known was lost: look for them again soon
   }
 
   async function onPeerMessage(peer, data) {
@@ -646,9 +662,46 @@ export function webrtcTransport({
     return [...current]; // hellos go to this hour's topics; last hour's are still heard
   }
 
+  /**
+   * Where to say hello this round (ntfy.sh allows an address about one request every five seconds): this
+   * identity's own topic, where everyone who knows it listens; each person reached and not met yet; and,
+   * for each room with someone not connected, one of its topics (this sender's for the epoch, if sealed).
+   * Members' identity topics are only listened to.
+   */
+  function greetTopics() {
+    const hour = Math.floor(now() / HOUR);
+    const connected = new Set([...peers.values()].filter((p) => p.identity).map((p) => p.identity));
+    const ids = [["identity", engine.identity], ...[...reached].filter((i) => !connected.has(i)).map((i) => ["identity", unhexId(i)])];
+    for (const room of engine.rooms()) {
+      const missing = engine.members(room).some((m) => SHARED.has(m.status) && m.member !== hex(engine.identity) && !connected.has(m.member));
+      if (!missing) continue;
+      const seed = engine.keys?.ownTopicSeed?.(room, engine.encryption(room).epoch);
+      ids.push(engine.keys ? (seed ? ["room key", seed] : null) : ["room", room]);
+    }
+    return ids.filter(Boolean).map(([kind, id]) => topicFor(hash, kind, id, hour));
+  }
+
   async function sayHello() {
     if (stopped) return;
-    for (const topic of refreshTopics()) await publish(topic, { t: "hello", from: self }).catch(() => {});
+    refreshTopics();
+    for (const topic of greetTopics()) await publish(topic, { t: "hello", from: self }).catch(() => {});
+  }
+
+  /** A round of hellos, then the next after a gap that doubles each round, to two minutes. */
+  async function round() {
+    if (stopped) return;
+    await sayHello().catch(() => {});
+    helloGap = Math.min(helloGap * 2, HELLO_MAX);
+    clearTimeout(timer);
+    if (!stopped && started) timer = setTimeout(round, Math.max(helloGap, pausedUntil - now()));
+  }
+
+  /** Something changed (a person reached, a membership, a peer lost): greet again soon, then back off anew. */
+  function hurry() {
+    helloGap = helloEvery;
+    if (!started || stopped) return;
+    clearTimeout(timer);
+    timer = setTimeout(round, Math.max(0, pausedUntil - now()));
   }
 
   return {
@@ -687,19 +740,21 @@ export function webrtcTransport({
         // Who may see a room changes only with membership: then the topics are refreshed, and in a sealed
         // room this device makes its secret for the new epoch at once, so the others can meet it there.
         if (membership) {
-          if (engine.keys) engine.keys.ensure(room, engine.encryption(room).epoch).then(refreshTopics, () => {});
+          if (engine.keys) engine.keys.ensure(room, engine.encryption(room).epoch).then(() => { refreshTopics(); hurry(); }, () => {});
           refreshTopics();
+          hurry();
         }
       });
     },
     /** Starts meeting peers: says hello on every topic now and every `helloEvery` milliseconds. */
     async start() {
-      await sayHello();
-      timer = setInterval(() => sayHello().catch(() => {}), helloEvery);
+      started = true;
+      helloGap = helloEvery;
+      await round();
     },
     stop() {
       stopped = true;
-      clearInterval(timer);
+      clearTimeout(timer);
       clearInterval(presenceTimer);
       closeStream?.();
       closeStream = null;
@@ -818,7 +873,7 @@ export function webrtcTransport({
     /** Meets a person by identity though no room is shared yet: after accepting their invite. */
     reach(identity) {
       reached.add(hex(identity));
-      if (engine) sayHello().catch(() => {});
+      if (engine) hurry();
     },
     /** `offline`, `connecting` (meeting topics held, no proven peer) or `online` (at least one proven peer). */
     get status() { return status; },

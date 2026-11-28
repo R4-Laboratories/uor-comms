@@ -133,7 +133,7 @@ window.setup = async (name, other, holds = true, lossy = false, { refuse = [], f
     rendezvous,
     signer: book,
     verdict,
-    hash, store, helloEvery: 500, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
+    hash, store, helloEvery: 500, pauseAtLeast: 1_000, setupWithin: 10_000, typingFor: 1_500, presentFor: 1_500, forward, admit,
   });
   // Sealed: a keyring whose holders are everyone the room lists (the engine's epochs are tested in host/test.mjs).
   // Its verdict is the real one: refusing a peer here stands in for having no path to it, not for distrust.
@@ -170,11 +170,28 @@ window.ready = true;
 </script>`;
 
 /** Serves the repository, the test page, and a minimal ntfy: POST /ntfy/<topic>, GET /ntfy/<topic>/sse. */
-async function serve() {
+/**
+ * `limit`, if given, answers publishes as ntfy.sh does an address that asks too often: a burst of `burst`,
+ * refilled one every `every` ms, and 429 with Retry-After once it is spent. `posts` counts every publish.
+ */
+async function serve({ limit = null } = {}) {
   const streams = new Map();
+  const counts = { posts: 0, refused: 0 };
+  let tokens = limit?.burst ?? 0, last = Date.now();
   const server = createServer(async (request, response) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     const ntfy = path.match(/^\/ntfy\/([A-Za-z0-9_,-]{1,2000})(\/sse)?$/);
+    if (ntfy && request.method === "POST" && limit) {
+      counts.posts += 1;
+      tokens = Math.min(limit.burst, tokens + (Date.now() - last) / limit.every);
+      last = Date.now();
+      if (tokens < 1) {
+        counts.refused += 1;
+        for await (const _ of request); // drained, then refused
+        return response.writeHead(429, { "retry-after": "1", "content-type": "application/json" }).end("{}");
+      }
+      tokens -= 1;
+    } else if (ntfy && request.method === "POST") counts.posts += 1;
     if (ntfy && request.method === "POST") {
       let body = "";
       for await (const chunk of request) body += chunk;
@@ -203,7 +220,7 @@ async function serve() {
     }
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { server, url: `http://127.0.0.1:${server.address().port}/`, close: () => { for (const set of streams.values()) for (const s of set) s.end(); server.close(); } };
+  return { server, counts, url: `http://127.0.0.1:${server.address().port}/`, close: () => { for (const set of streams.values()) for (const s of set) s.end(); server.close(); } };
 }
 
 test("two browsers meet over the rendezvous, prove their identities, sync, forward and serve content", async (t) => {
@@ -806,5 +823,42 @@ test("two people who both reached the same person do not stay connected to each 
   await ben.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), cam.info.identity, { timeout: 20_000 });
   await cam.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), ben.info.identity, { timeout: 20_000 });
   for (const side of [ada, ben, cam]) await side.tab.evaluate(() => window.peer.transport.stop());
+  assert.deepEqual(errors, []);
+});
+
+test("on a relay that refuses who asks too often, peers meet, then fall quiet, and meet again after a reload", async (t) => {
+  // ntfy.sh's limit, scaled down: a burst of 12, one more every 400 ms. Hellos start every 500 ms here.
+  const { url, close, counts } = await serve({ limit: { burst: 12, every: 400 } });
+  t.after(close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const errors = [];
+  const open = async (name, other) => {
+    const tab = await (await browser.newContext()).newPage();
+    tab.on("pageerror", (e) => errors.push(e));
+    await tab.goto(url);
+    await tab.waitForFunction(() => window.ready === true);
+    return { tab, info: await tab.evaluate(([n, o]) => window.setup(n, o), [name, other]) };
+  };
+  const ana = await open("ana", ["bo"]);
+  let bo = await open("bo", ["ana"]);
+  await bo.tab.evaluate((l) => window.accept(l), await ana.tab.evaluate(() => window.invite()));
+  await Promise.all([ana, bo].map(({ tab }) => tab.evaluate(() => window.peer.transport.start())));
+  const met = async () => {
+    await ana.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), bo.info.identity, { timeout: 30_000 });
+    await bo.tab.waitForFunction((i) => window.peer.transport.peers().includes(i), ana.info.identity, { timeout: 30_000 });
+  };
+  await met();
+  // Once met, hellos back off: over the next 8 s only a few publishes, well inside the limit.
+  const before = counts.posts;
+  await new Promise((r) => setTimeout(r, 8_000));
+  assert.ok(counts.posts - before <= 8, `${counts.posts - before} publishes in 8 s once met`);
+  // Bo reloads: a new page and a new transport, as a reload is. They meet again under the same limit.
+  await bo.tab.close();
+  bo = await open("bo", ["ana"]);
+  await bo.tab.evaluate((l) => window.accept(l), await ana.tab.evaluate(() => window.invite()));
+  await bo.tab.evaluate(() => window.peer.transport.start());
+  await met();
+  for (const side of [ana, bo]) await side.tab.evaluate(() => window.peer.transport.stop());
   assert.deepEqual(errors, []);
 });
